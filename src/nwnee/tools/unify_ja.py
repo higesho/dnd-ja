@@ -31,10 +31,16 @@ PLAIN = [
     (r'エンデュアランス', 'エンデュランス'),
     (r'\[看破\]', '[洞察]'),
     (r'デュエルガー|デュエルガル', 'ドゥエルガル'),
+    (r'イルファーン', 'イレファーン'),
+    (r'デルヴァル', 'ダーヴァル'),
+    (r'カットラス', 'カトラス'),
+    (r'サフアギン', 'サハギン'),
 ]
 
 # 英文にその語があるときだけ置き換える（英文の語, 訳の古い言い方, 新しい言い方）
 BYEN = [
+    (r'Skull and Bones', r'(頭蓋骨と骨|スカル・アンド・ボーンズ)号?', 'スカル・アンド・ボーンズ号'),
+    (r'\[Influence\]', r'\[(心を動かされる|説得)\]', '[影響]'),
     (r'Mumm', r'ミイラ', 'マミー'),
     (r'Docks', r'埠頭', '波止場'),
     (r'Insight', r'看破', '洞察'),
@@ -75,4 +81,15 @@ def normalize(t):
 def finish(e, t):
     """英文 e と訳 t（どちらも \n などは書いたままの形）から、書き出す訳を作る"""
     from fixstart import fix_all
-    return unify(fix_all(e, normalize(t)), e)
+    return quote(e, unify(fix_all(e, normalize(t)), e))
+
+
+def quote(e, t):
+    """英文が丸ごと "…" の台詞なら、訳も「…」で囲む（中に鉤括弧が無いときだけ）"""
+    s = e.strip()
+    if len(s) > 2 and s[0] == '"' and s[-1] == '"' and '"' not in s[1:-1]:
+        u = t.strip()
+        if u and not re.search(r'[「」『』]', u) and not re.search('[A-Za-z]{4,}', re.sub(r'<[^<>]*>', '', u)) \
+                and u[0] not in '（(*' and not u.startswith('<Start'):
+            return '「' + u + '」'
+    return t

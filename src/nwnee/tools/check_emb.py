@@ -5,11 +5,14 @@ from common import *
 from unify_ja import finish, JCH
 
 kind = sys.argv[1] if len(sys.argv) > 1 else 'E'
-pool = os.path.join(POOL, 'emb.tsv' if kind == 'E' else 'ncs.tsv')
 ids = {}
-for ln in open(pool, encoding='utf-8', errors='replace'):
-    a = ln.rstrip('\n').split('\t', 1)
-    ids[int(a[0])] = a[1]
+for pf in (('emb.tsv', 'emb_dlc.tsv') if kind == 'E' else ('ncs.tsv', 'ncs_dlc.tsv')):
+    pool = os.path.join(POOL, pf)
+    if not os.path.exists(pool):
+        continue
+    for ln in open(pool, encoding='utf-8', errors='replace'):
+        a = ln.rstrip('\n').split('\t', 1)
+        ids[int(a[0])] = a[1]
 ja, src = {}, {}
 for p in sorted(glob.glob(os.path.join(OUTD, kind + '*.tsv'))):
     for ln in open(p, encoding='utf-8-sig'):

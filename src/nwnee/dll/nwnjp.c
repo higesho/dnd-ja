@@ -624,15 +624,16 @@ static int ends_w(const wchar_t *p, const wchar_t *suf)
 
 /* 読み替えの表: 元のパスの末尾 → nwnjp の中のファイル */
 static const wchar_t *g_redirSuf[] = {L"\\lang\\en\\data\\dialog.tlk", L"\\data\\nwm\\repository.json",
-                                      L"\\data\\mod\\repository.json"};
-static const wchar_t *g_redirName[] = {L"dialog.tlk", L"repo_nwm.json", L"repo_mod.json"};
-static wchar_t g_redirPath[3][MAX_PATH];
-static int g_redirOk[3];
+                                      L"\\data\\mod\\repository.json", L"\\data\\tlk\\ossian.tlk"};
+static const wchar_t *g_redirName[] = {L"dialog.tlk", L"repo_nwm.json", L"repo_mod.json", L"ossian.tlk"};
+#define NREDIR (sizeof(g_redirName) / sizeof(g_redirName[0]))
+static wchar_t g_redirPath[NREDIR][MAX_PATH];
+static int g_redirOk[NREDIR];
 
 static void init_redirect(void)
 {
     int i;
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)NREDIR; i++) {
         swprintf_s(g_redirPath[i], MAX_PATH, L"%s\\%s", g_dir, g_redirName[i]);
         g_redirOk[i] = GetFileAttributesW(g_redirPath[i]) != INVALID_FILE_ATTRIBUTES;
     }
@@ -641,7 +642,7 @@ static void init_redirect(void)
 static const wchar_t *redirect_of(const wchar_t *f)
 {
     int i;
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < (int)NREDIR; i++)
         if (g_redirOk[i] && ends_w(f, g_redirSuf[i])) return g_redirPath[i];
     return NULL;
 }
@@ -1157,12 +1158,13 @@ static int load_charset(void)
 {
     /* nwnjp の訳のファイルから U+0100 以上の字を集める＋かな・記号 */
     static u8 used[65536];
-    static const wchar_t *files[] = {L"dialog.tlk", L"emb.tsv", L"repo_nwm.json", L"repo_mod.json", L"ncs.tsv"};
+    static const wchar_t *files[] = {L"dialog.tlk", L"emb.tsv", L"repo_nwm.json", L"repo_mod.json", L"ncs.tsv",
+                                     L"ossian.tlk"};
     DWORD sz;
     u8 *d;
     unsigned i, k, f;
     if (!g_haveTlk) return 0;
-    for (f = 0; f < 5; f++) {
+    for (f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
         wchar_t fp[MAX_PATH];
         swprintf_s(fp, MAX_PATH, L"%s\\%s", g_dir, files[f]);
         d = read_all(fp, &sz);

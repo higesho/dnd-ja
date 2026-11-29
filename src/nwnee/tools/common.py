@@ -42,6 +42,8 @@ def load_ref_gloss():
             g[k] = ('IWD2', v)
     for k, v in read_tsv2(os.path.join(TR, '用語集.tsv')).items():
         g[k] = ('NWN', v)
+    for k, v in read_tsv2(os.path.join(TR, '用語集_DLC.tsv')).items():
+        g[k] = ('NWN', v)
     for k, v in read_tsv2(os.path.join(TR, '用語集_基本.tsv')).items():
         g[k] = ('基本', v)
     return g
