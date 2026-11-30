@@ -359,9 +359,13 @@ static fnFopen o_fopen;
 static fnFopenS o_fopen_s;
 static fnWfopen o_wfopen;
 
+static int utf8_highvalid_n(const unsigned char *s, int n);
+
 static int to_w(const char *a, wchar_t *w)
 {
-    return a && MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH * 2) > 0;
+    UINT cp = CP_ACP;
+    if (a && utf8_highvalid_n((const unsigned char *)a, -1)) cp = CP_UTF8; /* ゲームは日本語の名前を UTF-8 で持つ */
+    return a && MultiByteToWideChar(cp, 0, a, -1, w, MAX_PATH * 2) > 0;
 }
 
 static int is_read_mode(const wchar_t *m)
@@ -709,6 +713,40 @@ static int patch_iat_any(HMODULE mod, const char *fn, void *repl, void **orig)
 
 static HMODULE g_self;
 
+/* ---- UTF-8 の名前 ----
+   ゲームは日本語のモジュール名などを UTF-8 の文字列で持ち、標準ライブラリ（std::filesystem など）が
+   それを ANSI（cp932）として広い文字に直そうとして失敗し、例外で落ちる（日本語の名前のモジュール）。
+   ANSI として直すよう頼まれた文字列が UTF-8 として正しく、8 ビットの字を含むときは UTF-8 で直す */
+typedef int (WINAPI *fnMB)(UINT, DWORD, LPCCH, int, LPWSTR, int);
+static fnMB o_MB;
+static UINT g_acp;
+
+static int utf8_highvalid_n(const unsigned char *s, int n)
+{
+    int high = 0, i = 0, k;
+    if (n < 0) n = (int)strlen((const char *)s);
+    while (i < n) {
+        unsigned c = s[i];
+        if (c < 0x80) { i++; continue; }
+        high = 1;
+        if (c >= 0xC2 && c <= 0xDF) k = 1;
+        else if (c >= 0xE0 && c <= 0xEF) k = 2;
+        else if (c >= 0xF0 && c <= 0xF4) k = 3;
+        else return 0;
+        for (i++; k--; i++) if (i >= n || (s[i] & 0xC0) != 0x80) return 0;
+    }
+    return high;
+}
+
+static int WINAPI my_MB(UINT cp, DWORD fl, LPCCH s, int n, LPWSTR w, int wn)
+{
+    if (s && (cp == CP_ACP || cp == CP_THREAD_ACP || cp == g_acp) && utf8_highvalid_n((const unsigned char *)s, n)) {
+        cp = CP_UTF8;
+        fl &= MB_ERR_INVALID_CHARS;
+    }
+    return o_MB(cp, fl, s, n, w, wn);
+}
+
 /* 読み込まれている全モジュール（自分以外）の取り込みを書き換える */
 static void patch_all_modules(void)
 {
@@ -721,6 +759,7 @@ static void patch_all_modules(void)
         n += patch_iat_any(m, "CreateFileW", (void *)my_CFW, (void **)&o_CFW);
         n += patch_iat_any(m, "CreateFileA", (void *)my_CFA, (void **)&o_CFA);
         n += patch_iat_any(m, "CreateFile2", (void *)my_CF2, (void **)&o_CF2);
+        n += patch_iat_any(m, "MultiByteToWideChar", (void *)my_MB, (void **)&o_MB);
         jlog("module %s patched %d", crtdlls[i], n);
     }
 }
@@ -730,6 +769,9 @@ static void install(void)
     HMODULE exe = GetModuleHandleW(NULL);
     const char *crt = "api-ms-win-crt-stdio-l1-1-0.dll";
     int r[6];
+    g_acp = GetACP();
+    o_MB = MultiByteToWideChar;
+    patch_iat(exe, "KERNEL32.dll", "MultiByteToWideChar", (void *)my_MB, (void **)&o_MB);
     r[0] = patch_iat(exe, "KERNEL32.dll", "CreateFileW", (void *)my_CFW, (void **)&o_CFW);
     r[1] = patch_iat(exe, "KERNEL32.dll", "CreateFileA", (void *)my_CFA, (void **)&o_CFA);
     r[2] = patch_iat(exe, "KERNEL32.dll", "CreateFile2", (void *)my_CF2, (void **)&o_CF2);
