@@ -308,11 +308,14 @@ static int mod_patch(const wchar_t *full, const wchar_t *rel, wchar_t *out)
 
 /* ---- ファイルの読み替え ---- */
 /* f をゲームのフォルダからの相対パスにし、nwn2jp\files に同じ物があれば out に入れて 1 を返す */
+static void vm_lazy(void);
+
 static int overlay_of(const wchar_t *f, wchar_t *out)
 {
     wchar_t full[MAX_PATH * 2], low[MAX_PATH * 2];
     DWORD n;
     size_t i, k;
+    vm_lazy();
     if (!f || !*f) return 0;
     n = GetFullPathNameW(f, MAX_PATH * 2, full, NULL);
     if (!n || n >= MAX_PATH * 2) return 0;
@@ -649,6 +652,15 @@ static DWORD WINAPI test_thread(LPVOID unused)
                 post_ri(&r);
                 p.x = g_fakePt.x; p.y = g_fakePt.y;
                 PostMessageW(g_hwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, a * WHEEL_DELTA), MAKELPARAM(p.x, p.y));
+            } else if (sscanf(line, "kdown %d", &a) == 1) {
+                g_fake = 1;
+                g_fakeKey[a & 255] = 1;
+                ri_key(a, 0);
+                PostMessageW(g_hwnd, WM_KEYDOWN, a, 1 | (MapVirtualKeyW(a, 0) << 16));
+            } else if (sscanf(line, "kup %d", &a) == 1) {
+                g_fakeKey[a & 255] = 0;
+                ri_key(a, 1);
+                PostMessageW(g_hwnd, WM_KEYUP, a, 0xC0000001 | (MapVirtualKeyW(a, 0) << 16));
             } else if (sscanf(line, "char %d", &a) == 1) {
                 PostMessageW(g_hwnd, WM_CHAR, a, 1);
             } else if (sscanf(line, "wait %d", &a) == 1) {
@@ -762,6 +774,220 @@ static void patch_all_modules(void)
         n += patch_iat_any(m, "MultiByteToWideChar", (void *)my_MB, (void **)&o_MB);
         jlog("module %s patched %d", crtdlls[i], n);
     }
+}
+
+/* ---- 台本の文 ----
+   台本（.ncs）の文字列は英語のまま。画面に出す命令（SpeakString・SendMessageToPC など）が呼ばれる直前に、
+   VM の積み荷の上にある引数の文を ncs.tsv の訳に置き換える。命令の呼び出しは CNWVirtualMachineCommands の
+   仮想関数 RunCommand(id, 引数の数) を通るので、その仮想関数表の欄を差し替える。
+   nwn2.exe の版が違えば（下の確かめが合わなければ）何もしない */
+#define RVA_CMD_VTBL_INIT 0x1a45fa8   /* 表の InitializeCommands の欄 */
+#define RVA_CMD_VTBL_RUN  0x1a45fb0   /* 表の RunCommand の欄 */
+#define RVA_INITCMDS      0xca2780
+#define RVA_RUNCMD        0xca7100
+#define RVA_VM_GLOBAL     0x1db1c28   /* CVirtualMachine * */
+#define RVA_EXOSTR_DTOR   0x37eef0
+#define VM_STK_COUNT 0x240
+#define VM_STK_TYPES 0x250
+#define VM_STK_VALS  0x258
+#define VM_T_STRING  5
+
+typedef struct { char *s; unsigned len; } ExoStr;
+typedef int (*fnRunCmd)(void *self, int id, int argc);
+typedef void (*fnExoDtor)(ExoStr *s);
+typedef void *(*fnNewArr)(size_t n, const char *file, int line);
+static fnRunCmd o_RunCmd;
+static fnExoDtor p_ExoDtor;
+static fnNewArr p_NewArr;
+static BYTE *g_exe;
+
+/* 命令の番号と、訳す引数の位置（ビット） */
+static const struct { int id; unsigned args; } g_dispCmds[] = {
+    {39, 1u << 0},     /* ActionSpeakString */
+    {221, 1u << 0},    /* SpeakString */
+    {284, 1u << 1},    /* SetCustomToken */
+    {374, 1u << 1},    /* SendMessageToPC */
+    {526, 1u << 0},    /* FloatingTextStringOnCreature */
+    {554, 1u << 4},    /* PopUpDeathGUIPanel */
+    {563, 1u << 0},    /* SendMessageToAllDMs */
+    {860, (1u << 2) | (1u << 8) | (1u << 10)},  /* DisplayMessageBox */
+    {888, 1u << 4},    /* SetGUIObjectText */
+    {897, 1u << 1},    /* SetFirstName */
+    {898, 1u << 1},    /* SetLastName */
+    {899, 1u << 1},    /* SetDescription */
+    {906, (1u << 2) | (1u << 8) | (1u << 10)},  /* DisplayInputBox */
+    {945, 1u << 1},    /* SetKeyRequiredFeedbackMessage */
+    {979, 1u << 1},    /* SetNoticeText */
+    {1032, 1u << 3},   /* SendChatMessage */
+};
+#define NCMD 0x422
+static unsigned g_cmdArgs[NCMD];
+
+typedef struct { char **key, **val; unsigned cap; unsigned short lens[512]; int nlens; } StrMap;
+static StrMap g_ncs;
+
+static unsigned fnv_n(const char *s, size_t n)
+{
+    unsigned h = 2166136261u;
+    while (n--) h = (h ^ (unsigned char)*s++) * 16777619u;
+    return h;
+}
+
+static void map_load(StrMap *m, const wchar_t *name)
+{
+    wchar_t fp[MAX_PATH];
+    DWORD sz, n = 0;
+    char *d, *s, *e;
+    swprintf_s(fp, MAX_PATH, L"%s\\%s", g_dir, name);
+    d = read_all(fp, &sz);
+    if (!d) return;
+    for (s = d; *s; s++)
+        if (*s == '\n') n++;
+    m->cap = 1;
+    while (m->cap < n * 3 + 16) m->cap <<= 1;
+    m->key = (char **)calloc(m->cap, sizeof(char *));
+    m->val = (char **)calloc(m->cap, sizeof(char *));
+    for (s = d; *s; s = e) {
+        char *t, *nl;
+        unsigned h, L;
+        int j, have = 0;
+        e = strchr(s, '\n');
+        if (e) { nl = e; *e++ = 0; } else { nl = s + strlen(s); e = nl; }
+        if (nl > s && nl[-1] == '\r') nl[-1] = 0;
+        if (*s == '#' || !*s) continue;
+        t = strchr(s, '\t');
+        if (!t) continue;
+        *t++ = 0;
+        L = (unsigned)strlen(s);
+        h = fnv_n(s, L) & (m->cap - 1);
+        while (m->key[h] && strcmp(m->key[h], s)) h = (h + 1) & (m->cap - 1);
+        m->key[h] = s;
+        m->val[h] = t;
+        for (j = 0; j < m->nlens; j++)
+            if (m->lens[j] == L) have = 1;
+        if (!have && m->nlens < 512 && L < 65536) m->lens[m->nlens++] = (unsigned short)L;
+    }
+    /* d は表が指すので放さない */
+}
+
+static const char *map_get(StrMap *m, const char *s, size_t n)
+{
+    unsigned h;
+    if (!m->cap) return NULL;
+    h = fnv_n(s, n) & (m->cap - 1);
+    while (m->key[h]) {
+        if (strlen(m->key[h]) == n && !memcmp(m->key[h], s, n)) return m->val[h];
+        h = (h + 1) & (m->cap - 1);
+    }
+    return NULL;
+}
+
+/* 丸ごと一致、なければ先頭（鍵が空白か : で終わる）・末尾（鍵が空白で始まる）の一致。結果は malloc */
+static char *ncs_tr(const char *s)
+{
+    size_t n = strlen(s), pl = 0, sl = 0, a, b, mid;
+    const char *j, *pj = NULL, *sj = NULL;
+    char *o;
+    int k;
+    if (n < 2) return NULL;
+    j = map_get(&g_ncs, s, n);
+    if (j) return _strdup(j);
+    for (k = 0; k < g_ncs.nlens; k++) {
+        size_t L = g_ncs.lens[k];
+        const char *v;
+        if (L >= n || L < 3) continue;
+        if (L > pl && (s[L - 1] == ' ' || s[L - 1] == ':') && (v = map_get(&g_ncs, s, L))) { pj = v; pl = L; }
+        if (L > sl && s[n - L] == ' ' && (v = map_get(&g_ncs, s + n - L, L))) { sj = v; sl = L; }
+    }
+    if (pl + sl > n) sl = 0, sj = NULL;
+    if (!pj && !sj) return NULL;
+    a = pj ? strlen(pj) : 0;
+    b = sj ? strlen(sj) : 0;
+    mid = n - pl - sl;
+    o = (char *)malloc(a + mid + b + 1);
+    memcpy(o, pj ? pj : "", a);
+    memcpy(o + a, s + pl, mid);
+    memcpy(o + a + mid, sj ? sj : "", b);
+    o[a + mid + b] = 0;
+    return o;
+}
+
+static int my_RunCmd(void *self, int id, int argc)
+{
+    if (id >= 0 && id < NCMD && g_cmdArgs[id]) {
+        BYTE *vm = *(BYTE **)(g_exe + RVA_VM_GLOBAL);
+        if (vm) {
+            int cnt = *(int *)(vm + VM_STK_COUNT), pos;
+            BYTE *types = *(BYTE **)(vm + VM_STK_TYPES);
+            void **vals = *(void ***)(vm + VM_STK_VALS);
+            for (pos = 0; pos < argc && pos < 16; pos++) {
+                int slot = cnt - 1 - pos;
+                ExoStr *es;
+                char *t;
+                size_t n;
+                if (!(g_cmdArgs[id] & (1u << pos))) continue;
+                if (slot < 0 || !types || !vals || types[slot] != VM_T_STRING) continue;
+                es = (ExoStr *)vals[slot];
+                if (!es || !es->s || !*es->s) continue;
+                t = ncs_tr(es->s);
+                if (!t) continue;
+                n = strlen(t);
+                {
+                    char *nb = (char *)p_NewArr(n + 1, "nwn2jp", 0);
+                    if (nb) {
+                        memcpy(nb, t, n + 1);
+                        jlog("ncs %d.%d [%s]", id, pos, es->s);
+                        p_ExoDtor(es);
+                        es->s = nb;
+                        es->len = (unsigned)(n + 1);
+                    }
+                }
+                free(t);
+            }
+        }
+    }
+    return o_RunCmd(self, id, argc);
+}
+
+static void vm_install(HMODULE exe)
+{
+    static const BYTE runSig[] = {0x48, 0x83, 0xEC, 0x28, 0x81, 0xFA, 0x22, 0x04, 0x00, 0x00};
+    static const BYTE dtorSig[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x8B, 0x39};
+    BYTE *b = (BYTE *)exe;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    ULONG_PTR *slot;
+    HMODULE mm;
+    DWORD op;
+    size_t i;
+    if (nt->OptionalHeader.SizeOfImage < RVA_VM_GLOBAL + 8) return;
+    slot = (ULONG_PTR *)(b + RVA_CMD_VTBL_RUN);
+    if (*(ULONG_PTR *)(b + RVA_CMD_VTBL_INIT) != (ULONG_PTR)(b + RVA_INITCMDS) || *slot != (ULONG_PTR)(b + RVA_RUNCMD) ||
+        memcmp(b + RVA_RUNCMD, runSig, sizeof runSig) || memcmp(b + RVA_EXOSTR_DTOR, dtorSig, sizeof dtorSig)) {
+        jlog("vm: exe differs, not patched");
+        return;
+    }
+    mm = GetModuleHandleA("NWN2_MemoryMgr64.dll");
+    p_NewArr = mm ? (fnNewArr)GetProcAddress(mm, "??_U@YAPEAX_KPEBDH@Z") : NULL;
+    if (!p_NewArr) { jlog("vm: no allocator"); return; }
+    map_load(&g_ncs, L"ncs.tsv");
+    if (!g_ncs.cap) return;
+    for (i = 0; i < sizeof g_dispCmds / sizeof g_dispCmds[0]; i++)
+        g_cmdArgs[g_dispCmds[i].id] = g_dispCmds[i].args;
+    g_exe = b;
+    p_ExoDtor = (fnExoDtor)(b + RVA_EXOSTR_DTOR);
+    o_RunCmd = (fnRunCmd)*slot;
+    VirtualProtect(slot, 8, PAGE_READWRITE, &op);
+    *slot = (ULONG_PTR)my_RunCmd;
+    VirtualProtect(slot, 8, op, &op);
+    jlog("vm: RunCommand patched");
+}
+
+/* DllMain の時点ではまだ読まれていない DLL があるので、最初にファイルを開くときに入れる */
+static volatile LONG g_vmOnce;
+static void vm_lazy(void)
+{
+    if (!g_vmOnce && !InterlockedExchange(&g_vmOnce, 1))
+        vm_install(GetModuleHandleW(NULL));
 }
 
 static void install(void)

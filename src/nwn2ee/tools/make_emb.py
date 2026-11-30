@@ -9,7 +9,7 @@ import gffpatch, keybif
 
 G = os.path.join(W, '..')
 JP = os.path.join(G, 'nwn2jp')
-MODS = ['0100_uninvitedguests']   # 写しを作る冒険（大きな冒険は写しが重いので入れない）
+MODS = ['0100_uninvitedguests', 'westgate_ar1500', 'westgate_ar1600', 'westgate_ar1700', 'westgate_ar1800', 't_x2', 'b_x1', 'd_x1']   # 写しを作る冒険（埋め込みの文に訳があるもの）
 GFFEXT = {'dlg', 'utc', 'uti', 'utm', 'jrl', 'cam', 'are', 'ifo', 'utp', 'utd', 'git', 'utt', 'utw', 'uts', 'ute'}
 
 
