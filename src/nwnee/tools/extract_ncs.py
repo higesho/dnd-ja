@@ -46,7 +46,7 @@ def looks_text(s):
 
 if len(sys.argv) > 1 and sys.argv[1] == 'build':
     ids = {}
-    for pf in ('ncs.tsv', 'ncs_dlc.tsv'):
+    for pf in ('ncs.tsv', 'ncs_dlc.tsv', 'ncs_base.tsv'):
         if not os.path.exists(os.path.join(POOL, pf)):
             continue
         for ln in open(os.path.join(POOL, pf), encoding='utf-8'):

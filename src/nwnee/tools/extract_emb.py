@@ -161,9 +161,14 @@ if len(sys.argv) > 1 and sys.argv[1] == 'build':
     print('module names kept in English:', len(modnames))
     n = 0
     outp = os.path.join(G, r'bin\win32\nwnjp\emb.tsv')
+    # 冒険の名前と同じ英文（地名・日誌の項目名など）の訳は emb_mn.tsv に分けて書く。
+    # DLL は Mod_Name を読んでいる間は訳さないので、この見分けが効くときだけ emb_mn.tsv を使う
+    mn = {}
     with open(outp, 'w', encoding='utf-8', newline='\n') as f:
         for i, e in ids.items():
             if e in modnames:
+                if i in ja:
+                    mn.setdefault(e, ja[i])
                 continue
             if i in ja:
                 f.write('%s\t%s\n' % (e, ja[i]))
@@ -172,6 +177,17 @@ if len(sys.argv) > 1 and sys.argv[1] == 'build':
             if e in tl and e not in modnames:
                 f.write('%s\t%s\n' % (e, tl[e]))
                 n += 1
+    # 冒険の名前以外の欄（地名・日誌の項目名など）にも出てくるものだけ
+    other = set()
+    for head, rows in collect():
+        for kind, t in rows:
+            if not kind.endswith(':' + LABEL['Mod_Name']):
+                other.add(esc(t))
+    mn = {e: j for e, j in mn.items() if e in other}
+    with open(os.path.join(G, r'bin\win32\nwnjp\emb_mn.tsv'), 'w', encoding='utf-8', newline='\n') as f:
+        for e, j in mn.items():
+            f.write('%s\t%s\n' % (e, j))
+    print('module-name texts -> emb_mn.tsv', len(mn), mn)
     print('wrote', outp, n, 'missing', len(ids) - sum(1 for i in ids if i in ja))
     sys.exit()
 

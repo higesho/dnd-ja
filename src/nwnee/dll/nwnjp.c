@@ -9,6 +9,7 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,12 +197,23 @@ static void ensure_built(void *self)
 }
 
 /* ---- 描画 ---- */
+static const char *ui_lookup(const char *s, size_t n);
 static void *s_vs;
 static unsigned s_cap;
 
 static int __fastcall my_TextOut(void *self, const char *str, int len)
 {
-    const u8 *s = (const u8 *)str;
+    const u8 *s;
+    /* 本体に直に書かれた英語や、セーブの一覧の冒険の名前（判定やファイル名にも使うので中身は変えない）を、
+       描くときだけ ui_text.tsv の訳に置き換える */
+    if (str && len > 0 && len < 64) {
+        const char *j = ui_lookup(str, (size_t)len);
+        if (j) {
+            str = j;
+            len = (int)strlen(j);
+        }
+    }
+    s = (const u8 *)str;
     char *info = FONT_INFO(self);
     float x = 0, top, bot, col[4];
     float *v;
@@ -321,6 +333,35 @@ static char __fastcall my_CalcVisible(void *self, void *item, float maxw, char w
     SI_W(item) = 0;
     if (maxw == 0.0f) maxw = 1000000.0f;
     else maxw += 1e-5f;
+
+    /* 描くときだけ置き換える文（ui_text.tsv）は、置き換えた文の幅で中央寄せなどが合うようにする。
+       長さは元の文のまま（my_TextOut が丸ごと一致で置き換える） */
+    if (n > 0 && n < 64) {
+        const u8 *r = (const u8 *)ui_lookup((const char *)s, (size_t)n);
+        if (r) {
+            int rn = (int)strlen((const char *)r);
+            float rw = 0;
+            x = 0;
+            for (i = 0; i < rn;) {
+                int glyph;
+                unsigned cp;
+                int cl = next_char(r, i, rn, &glyph, &cp);
+                info = FONT_INFO(self);
+                rw = glyph_width(info, glyph, r[i]) + x;
+                info = FONT_INFO(self);
+                x = rw + FI_SPACE(info);
+                p_Align(&x);
+                i += cl;
+            }
+            if (rw <= maxw) {
+                SI_W(item) = rw;
+                SI_LEN(item) = n;
+                return 0;
+            }
+            x = 0;
+            i = 0;
+        }
+    }
 
     for (i = 0; i < n;) {
         int glyph, cl;
@@ -877,6 +918,14 @@ static const char *map_get(StrMap *m, const char *s, size_t n)
     return NULL;
 }
 
+/* 描くときだけ置き換える文（ui_text.tsv）。大文字で始まる短い文だけ引く */
+static StrMap g_ui;
+static const char *ui_lookup(const char *s, size_t n)
+{
+    if (!g_ui.cap || (u8)s[0] < 'A' || (u8)s[0] > 'Z') return NULL;
+    return map_get(&g_ui, s, n);
+}
+
 static int my_PopStr(void *vm, ExoStr *out)
 {
     int r = o_PopStr(vm, out);
@@ -919,10 +968,35 @@ static int my_PopStr(void *vm, ExoStr *out)
     return r;
 }
 
+/* 冒険の名前（module.ifo の Mod_Name）はセーブのファイル名になるので訳さない。
+   CResGFF::ReadFieldCExoLocString が Mod_Name を読んでいる間は AddString で置き換えない。
+   冒険の名前と同じ英文（地名・日誌の項目名）の訳は emb_mn.tsv にあり、この見分けが効くときだけ使う */
+static StrMap g_embMN;
+static int g_rfHooked;
+static __declspec(thread) int g_inModName;
+typedef void *(*fnReadLoc)(void *self, void *ret, void *st, const char *label, int *ok, void *def);
+static fnReadLoc o_ReadLoc;
+
+static void *my_ReadLoc(void *self, void *ret, void *st, const char *label, int *ok, void *def)
+{
+    void *r;
+    int old = g_inModName;
+    g_inModName = label && !strcmp(label, "Mod_Name");
+    r = o_ReadLoc(self, ret, st, label, ok, def);
+    g_inModName = old;
+    return r;
+}
+
 static int my_AddStr(void *self, int lang, ExoStr *str, unsigned char gender)
 {
-    if (lang == 0 && str && str->s) {
+#ifdef NWNJP_TEST
+    if (lang == 0 && str && str->s && g_embMN.cap && map_get(&g_embMN, str->s, strlen(str->s)))
+        jlog("emb_mn %s: %s from %p", g_inModName ? "kept (Mod_Name)" : "translated", str->s,
+             (void *)((BYTE *)_ReturnAddress() - (BYTE *)GetModuleHandleW(NULL)));
+#endif
+    if (lang == 0 && str && str->s && !g_inModName) {
         const char *j = emb_lookup(str->s);
+        if (!j && g_rfHooked) j = map_get(&g_embMN, str->s, strlen(str->s));
         if (j) p_ExoAssign(str, j);
     }
     return o_AddStr(self, lang, str, gender);
@@ -1400,7 +1474,7 @@ static int load_charset(void)
     /* nwnjp の訳のファイルから U+0100 以上の字を集める＋かな・記号 */
     static u8 used[65536];
     static const wchar_t *files[] = {L"dialog.tlk", L"emb.tsv", L"repo_nwm.json", L"repo_mod.json", L"ncs.tsv",
-                                     L"ossian.tlk"};
+                                     L"ossian.tlk", L"emb_mn.tsv", L"ui_text.tsv"};
     DWORD sz;
     u8 *d;
     unsigned i, k, f;
@@ -1526,7 +1600,17 @@ static void install(void)
         write_jump(fn, (void *)my_AddStr);
     } else if (g_embCap)
         jlog("AddString not patched");
+    fn = (BYTE *)ex("?ReadFieldCExoLocString@CResGFF@@QEAA?AVCExoLocString@@PEAVCResStruct@@PEBDAEAHAEBV2@@Z");
+    if (o_AddStr && fn && !memcmp(fn, "\x48\x8B\xC4\x56\x57\x41\x54\x41\x56\x41\x57\x48\x83\xEC\x50", 15)) {
+        o_ReadLoc = (fnReadLoc)make_tramp(fn, 15);
+        write_jump(fn, (void *)my_ReadLoc);
+        g_rfHooked = 1;
+        map_load(&g_embMN, L"emb_mn.tsv");
+        jlog("emb_mn %u", g_embMN.cap);
+    } else
+        jlog("ReadFieldCExoLocString not patched");
 
+    map_load(&g_ui, L"ui_text.tsv");
     map_load(&g_ncs, L"ncs.tsv");
     fn = (BYTE *)ex("?StackPopString@CVirtualMachine@@QEAAHPEAVCExoString@@@Z");
     if (g_ncs.cap && fn && p_ExoAssign &&
