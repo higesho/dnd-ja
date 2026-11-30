@@ -54,7 +54,7 @@ def main():
             if a[i] == '--wait':
                 wait = float(a[i + 1]); i += 2; continue
             lines.append(a[i]); i += 1
-        with open(CMD, 'w') as f:
+        with open(CMD, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines) + '\n')
         for _ in range(600):
             if not os.path.exists(CMD):

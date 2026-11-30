@@ -23,9 +23,10 @@
 <p class="tag">GOG 版「Neverwinter Nights: Enhanced Edition」を日本語で遊べるようにする、非公式のファンメイド日本語化です。
 画面の文言、会話、日誌、品物・呪文・特技・クラス・種族の説明、怪物や人物の名前を日本語にしています。
 本編と二つの拡張に加えて、追加の冒険、プレミアム・モジュール「ダガーフォードの闇」「ソード・コーストの海賊」の文章、冒険の一覧も日本語になります。
+シナリオ作成ツール（オーロラ・ツールセット）の画面も日本語になり、日本語でモジュールを作って遊べます。
 
 ゲームのフォルダにファイルを置くだけで日本語になり、消せば英語に戻ります。</p>
-<p><a class="dl" href="https://github.com/higesho/dnd-ja/releases/tag/nwnee-v1.2">ダウンロード（GitHub）</a></p>
+<p><a class="dl" href="https://github.com/higesho/dnd-ja/releases/tag/nwnee-v1.3">ダウンロード（GitHub）</a></p>
 </section>
 
 <div class="text">
@@ -47,11 +48,19 @@
   <figure><img src="img/pirates.jpg" alt="ソード・コーストの海賊の船の上での日本語の会話" loading="lazy"><figcaption>会話（ソード・コーストの海賊）</figcaption></figure>
 </div>
 
+<h2>シナリオ作成ツール</h2>
+<div class="shots">
+  <figure><img src="img/toolset.jpg" alt="日本語のメニューと区域の名前が出ているツールセットの画面" loading="lazy"><figcaption>ツールセット</figcaption></figure>
+  <figure><img src="img/toolset_dialog.jpg" alt="日本語の台詞を入れた会話エディター" loading="lazy"><figcaption>会話エディター</figcaption></figure>
+  <figure><img src="img/toolset_script.jpg" alt="日本語の文字列を含むスクリプトとコンパイルの結果" loading="lazy"><figcaption>スクリプト・エディター</figcaption></figure>
+  <figure><img src="img/toolset_game.jpg" alt="ツールセットで作った人物とゲームの中で日本語で話す画面" loading="lazy"><figcaption>作ったモジュールをゲームで遊ぶ</figcaption></figure>
+</div>
+
 <div class="text">
 <h2>入れ方</h2>
 <ol>
 <li>ダウンロードした <code>NeverwinterNightsEE_JP.zip</code> を展開します。</li>
-<li>中の <code>version.dll</code> と <code>nwnjp</code> フォルダを、ゲームのフォルダの中の <code>bin\win32</code> フォルダ（<code>nwmain.exe</code> があるフォルダ）にコピーします。<br>
+<li>中の <code>version.dll</code>、<code>glu32.dll</code> と <code>nwnjp</code> フォルダを、ゲームのフォルダの中の <code>bin\win32</code> フォルダ（<code>nwmain.exe</code> と <code>nwtoolset.exe</code> があるフォルダ）にコピーします。<br>
 GOG Galaxy で入れた場合は、ふつう <code>C:\Program Files (x86)\GOG Galaxy\Games\Neverwinter Nights Enhanced Edition\bin\win32</code> です。</li>
 <li>いつもどおりゲームを起動します。ゲームの言語は英語（English）のままにしてください。</li>
 </ol>
@@ -59,7 +68,8 @@ GOG Galaxy で入れた場合は、ふつう <code>C:\Program Files (x86)\GOG Ga
 
 <h2>外し方</h2>
 <ul>
-<li><code>bin\win32</code> フォルダの <code>version.dll</code> と <code>nwnjp</code> フォルダを消すと英語に戻ります。セーブデータはそのまま使えます。</li>
+<li><code>bin\win32</code> フォルダの <code>version.dll</code>、<code>glu32.dll</code> と <code>nwnjp</code> フォルダを消すと英語に戻ります。セーブデータはそのまま使えます。</li>
+<li><code>glu32.dll</code> はツールセット用です。ツールセットを使わない場合は入れなくてもかまいません。</li>
 </ul>
 
 <h2>日本語になる冒険</h2>
@@ -79,8 +89,20 @@ GOG Galaxy で入れた場合は、ふつう <code>C:\Program Files (x86)\GOG Ga
 <li>ゲームが更新されて日本語化の仕組みが合わなくなったときは、その部分を日本語化せずに動きます。</li>
 </ul>
 
+<h2>シナリオ作成ツール（ツールセット）</h2>
+<ul>
+<li><code>bin\win32</code> フォルダの <code>nwtoolset.exe</code> で起動するオーロラ・ツールセットも日本語になります。</li>
+<li>モジュールや区域の名前、人物の名前、会話、日誌、品物の説明、スクリプトの中の文字列などに日本語を入力できます。日本語の名前のモジュールも保存できます。</li>
+<li>作ったモジュールは、この日本語化を入れたゲームで遊べます（セーブ・読み込みもできます）。</li>
+<li>設計図・会話・スクリプトなどのリソース名（ResRef）とタグは、これまでどおり英数字で付けてください。</li>
+<li>スクリプト・エディターでは、日本語の字を 1 文字分の幅に詰めて表示します。</li>
+<li>作ったモジュールを配る場合、この日本語化を入れていない環境では日本語の部分が文字化けします。</li>
+<li>ツールセットの画面には、英語のまま残る部分があります。</li>
+</ul>
+
 <h2>更新履歴</h2>
 <ul>
+<li>v1.3：シナリオ作成ツール（ツールセット）を日本語にし、日本語でモジュールを作れるようにしました。日本語の名前のモジュールを遊ぶとき、セーブで落ちる不具合を直しました。商人の名前の誤訳を直しました。</li>
 <li>v1.2：前日譚から第一章に移るときなど、オートセーブやセーブのときにゲームが落ちる不具合を直しました。v1.0・v1.1 で作ったセーブもそのまま読み込めます。</li>
 <li>v1.1：プレミアム・モジュール「ダガーフォードの闇」「ソード・コーストの海賊」の会話・日誌・品物などを日本語にしました。台詞の鉤括弧の付け方をそろえました。</li>
 <li>v1.0：最初の公開。</li>

@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <stddef.h>
 
 /* ---- version.dll の転送 ---- */
 void *g_ver[17];
@@ -651,6 +652,7 @@ static HANDLE WINAPI my_CFW(LPCWSTR f, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES s
 {
 #ifdef NWNJP_TEST
     if (f && wcsstr(f, L".json")) jlog("open (W) %S", f);
+    if (f) { const wchar_t *q; for (q = f; *q; q++) if (*q >= 0x80) { char u[1024]; WideCharToMultiByte(CP_UTF8, 0, f, -1, u, 1024, NULL, NULL); jlog("CFW %s", u); break; } }
 #endif
     if (f && !(a & GENERIC_WRITE)) {
         const wchar_t *r = redirect_of(f);
@@ -662,10 +664,13 @@ static HANDLE WINAPI my_CFW(LPCWSTR f, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES s
     return o_CFW(f, a, s, sa, d, fl, t);
 }
 
+static int a2w(const char *s, wchar_t *w, int n);
+static int has_high(const char *s);
 static HANDLE WINAPI my_CFA(LPCSTR f, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES sa, DWORD d, DWORD fl, HANDLE t)
 {
 #ifdef NWNJP_TEST
     if (f && strstr(f, ".json")) jlog("open (A) %s", f);
+    if (f && has_high(f)) jlog("CFA %s", f);
 #endif
     if (f && !(a & GENERIC_WRITE)) {
         wchar_t w[MAX_PATH];
@@ -676,6 +681,10 @@ static HANDLE WINAPI my_CFA(LPCSTR f, DWORD a, DWORD s, LPSECURITY_ATTRIBUTES sa
                 return o_CFW(r, a, s, sa, d, fl, t);
             }
         }
+    }
+    if (f && has_high(f)) {
+        wchar_t w[1024];
+        if (a2w(f, w, 1024)) return o_CFW(w, a, s, sa, d, fl, t);
     }
     return o_CFA(f, a, s, sa, d, fl, t);
 }
@@ -938,6 +947,191 @@ static void *make_tramp(BYTE *at, int steal)
 
 static HMODULE g_exe;
 static void *ex(const char *name);
+
+/* ---- 日本語のファイル名（UTF-8 のまま ANSI の関数に渡ってくるので広い文字に直す） ---- */
+static int a2w(const char *s, wchar_t *w, int n)
+{
+    UINT cp = utf8_highvalid((const u8 *)s) ? CP_UTF8 : CP_ACP;
+    return MultiByteToWideChar(cp, 0, s, -1, w, n);
+}
+
+static int has_high(const char *s)
+{
+    while (*s) if ((u8)*s++ >= 0x80) return 1;
+    return 0;
+}
+
+#define WRAP1(name, T, call) \
+    typedef T (WINAPI *fn##name)(LPCSTR); static fn##name o_##name; \
+    static T WINAPI my_##name(LPCSTR a) { \
+        wchar_t w[1024]; \
+        if (a && has_high(a) && a2w(a, w, 1024)) return call; \
+        return o_##name(a); }
+
+WRAP1(DeleteFileA, BOOL, DeleteFileW(w))
+WRAP1(RemoveDirectoryA, BOOL, RemoveDirectoryW(w))
+WRAP1(GetFileAttributesA, DWORD, GetFileAttributesW(w))
+
+typedef BOOL (WINAPI *fnCreateDirectoryA)(LPCSTR, LPSECURITY_ATTRIBUTES);
+static fnCreateDirectoryA o_CreateDirectoryA;
+static BOOL WINAPI my_CreateDirectoryA(LPCSTR a, LPSECURITY_ATTRIBUTES sa)
+{
+    wchar_t w[1024];
+    if (a && has_high(a) && a2w(a, w, 1024)) return CreateDirectoryW(w, sa);
+    return o_CreateDirectoryA(a, sa);
+}
+
+typedef BOOL (WINAPI *fnCopyFileA)(LPCSTR, LPCSTR, BOOL);
+static fnCopyFileA o_CopyFileA;
+static BOOL WINAPI my_CopyFileA(LPCSTR a, LPCSTR b, BOOL f)
+{
+    wchar_t w1[1024], w2[1024];
+    if (a && b && (has_high(a) || has_high(b)) && a2w(a, w1, 1024) && a2w(b, w2, 1024))
+        return CopyFileW(w1, w2, f);
+    return o_CopyFileA(a, b, f);
+}
+
+typedef int (WINAPI *fnSHCDA)(HWND, LPCSTR, const SECURITY_ATTRIBUTES *);
+static fnSHCDA o_SHCDA;
+static int WINAPI my_SHCDA(HWND h, LPCSTR a, const SECURITY_ATTRIBUTES *sa)
+{
+    wchar_t w[1024];
+    typedef int (WINAPI *fnSHCDW)(HWND, LPCWSTR, const SECURITY_ATTRIBUTES *);
+    static fnSHCDW p;
+    if (!p) p = (fnSHCDW)GetProcAddress(GetModuleHandleW(L"shell32.dll"), "SHCreateDirectoryExW");
+    if (p && a && has_high(a) && a2w(a, w, 1024)) return p(h, w, sa);
+    return o_SHCDA(h, a, sa);
+}
+
+/* 探した名前は UTF-8 で返す（ゲームは名前を UTF-8 として扱う） */
+static void fd_w2a(const WIN32_FIND_DATAW *fw, WIN32_FIND_DATAA *fa)
+{
+    memcpy(fa, fw, offsetof(WIN32_FIND_DATAA, cFileName));
+    if (!WideCharToMultiByte(CP_UTF8, 0, fw->cFileName, -1, fa->cFileName, MAX_PATH, NULL, NULL))
+        WideCharToMultiByte(CP_ACP, 0, fw->cAlternateFileName, -1, fa->cFileName, MAX_PATH, NULL, NULL);
+    WideCharToMultiByte(CP_ACP, 0, fw->cAlternateFileName, -1, fa->cAlternateFileName, 14, NULL, NULL);
+}
+
+static HANDLE WINAPI my_FindFirstFileA(LPCSTR a, LPWIN32_FIND_DATAA fa)
+{
+    wchar_t w[1024];
+    WIN32_FIND_DATAW fw;
+    HANDLE h;
+    if (!a || !a2w(a, w, 1024)) return INVALID_HANDLE_VALUE;
+    h = FindFirstFileW(w, &fw);
+    if (h != INVALID_HANDLE_VALUE) fd_w2a(&fw, fa);
+    return h;
+}
+
+static BOOL WINAPI my_FindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fa)
+{
+    WIN32_FIND_DATAW fw;
+    if (!FindNextFileW(h, &fw)) return FALSE;
+    fd_w2a(&fw, fa);
+    return TRUE;
+}
+
+
+/* 標準ライブラリなどが UTF-8 の名前を ANSI として広い文字に直すのを UTF-8 で直す */
+typedef int (WINAPI *fnMB)(UINT, DWORD, LPCCH, int, LPWSTR, int);
+static fnMB o_MB;
+static UINT g_acp;
+
+static int utf8_highvalid_n(const u8 *s, int n)
+{
+    int high = 0, i = 0, k;
+    if (n < 0) n = (int)strlen((const char *)s);
+    while (i < n) {
+        unsigned c = s[i];
+        if (c < 0x80) { i++; continue; }
+        high = 1;
+        if (c >= 0xC2 && c <= 0xDF) k = 1;
+        else if (c >= 0xE0 && c <= 0xEF) k = 2;
+        else if (c >= 0xF0 && c <= 0xF4) k = 3;
+        else return 0;
+        for (i++; k--; i++) if (i >= n || (s[i] & 0xC0) != 0x80) return 0;
+    }
+    return high;
+}
+
+static int WINAPI my_MB(UINT cp, DWORD fl, LPCCH s, int n, LPWSTR w, int wn)
+{
+    if (s && (cp == CP_ACP || cp == CP_THREAD_ACP || cp == g_acp) && utf8_highvalid_n((const u8 *)s, n)) {
+#ifdef NWNJP_TEST
+        jlog("MB %u -> utf8: %.*s", cp, n < 0 ? 200 : (n > 200 ? 200 : n), s);
+#endif
+        cp = CP_UTF8;
+        fl &= MB_ERR_INVALID_CHARS;
+    }
+#ifdef NWNJP_TEST
+    else if (s && (cp == CP_ACP || cp == CP_THREAD_ACP || cp == g_acp)) {
+        int i, k = 0, m = n < 0 ? (int)strlen(s) : n;
+        char hx[700];
+        for (i = 0; i < m && k < 680; i++) {
+            u8 c = (u8)s[i];
+            if (c >= 0x80) k += sprintf(hx + k, "<%02X>", c); else hx[k++] = c ? c : '0';
+        }
+        hx[k] = 0;
+        if (strchr(hx, '<')) jlog("MB %u bad: %s", cp, hx);
+    }
+#endif
+    return o_MB(cp, fl, s, n, w, wn);
+}
+
+
+/* CExoString::StripNonAlphaNumeric は英数字と西欧の文字だけ残すので、日本語は 1 バイトだけ残って
+   開けない名前になる（モジュール名が日本語だとセーブで落ちる）。UTF-8 の文字はそのまま残す */
+typedef struct { char *s; unsigned len; } ExoStrS;
+typedef int (*fnStrip)(ExoStrS *, int, int, int);
+static fnStrip o_Strip;
+
+static int my_Strip(ExoStrS *e, int lower, int atdot, int intl)
+{
+    char allow[128];
+    unsigned i, o = 0;
+    int changed = 0;
+    if (!e->s || !e->len || !utf8_highvalid_n((const u8 *)e->s, (int)e->len))
+        return o_Strip(e, lower, atdot, intl);
+    strcpy(allow, lower ? "abcdefghijklmnopqrstuvwxyz0123456789'_-"
+                        : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
+    if (atdot) strcat(allow, "@.");
+    if (intl) strcat(allow, ".',_- ");
+    for (i = 0; i < e->len; i++) {
+        unsigned char c = (unsigned char)e->s[i];
+        if (c >= 0x80) { e->s[o++] = (char)c; continue; }
+        if (lower && c >= 'A' && c <= 'Z') c += 0x20;
+        if (c && strchr(allow, c) && !(o == 0 && (c == '.' || c == ' ')))
+            e->s[o++] = (char)c;
+        else
+            changed = 1;
+    }
+    e->s[o] = 0;
+    e->len = o;
+    return changed;
+}
+
+static void install_fileio(void)
+{
+    void *dummy;
+    BYTE *fn;
+    g_acp = GetACP();
+    patch_iat(g_exe, "KERNEL32.dll", "MultiByteToWideChar", (void *)my_MB, (void **)&o_MB);
+    fn = (BYTE *)ex("?StripNonAlphaNumeric@CExoString@@QEAAHHHH@Z");
+    if (fn && !memcmp(fn, "\x48\x89\x6C\x24\x18\x56\x57\x41\x56\x48\x81\xEC\xB0\x00\x00\x00", 16)) {
+        o_Strip = (fnStrip)make_tramp(fn, 16);
+        write_jump(fn, (void *)my_Strip);
+    } else
+        jlog("StripNonAlphaNumeric not patched");
+    patch_iat(g_exe, "KERNEL32.dll", "DeleteFileA", (void *)my_DeleteFileA, (void **)&o_DeleteFileA);
+    patch_iat(g_exe, "KERNEL32.dll", "RemoveDirectoryA", (void *)my_RemoveDirectoryA, (void **)&o_RemoveDirectoryA);
+    patch_iat(g_exe, "KERNEL32.dll", "GetFileAttributesA", (void *)my_GetFileAttributesA, (void **)&o_GetFileAttributesA);
+    patch_iat(g_exe, "KERNEL32.dll", "CreateDirectoryA", (void *)my_CreateDirectoryA, (void **)&o_CreateDirectoryA);
+    patch_iat(g_exe, "KERNEL32.dll", "CopyFileA", (void *)my_CopyFileA, (void **)&o_CopyFileA);
+    patch_iat(g_exe, "KERNEL32.dll", "FindFirstFileA", (void *)my_FindFirstFileA, &dummy);
+    patch_iat(g_exe, "KERNEL32.dll", "FindNextFileA", (void *)my_FindNextFileA, &dummy);
+    patch_iat(g_exe, "SHELL32.dll", "SHCreateDirectoryExA", (void *)my_SHCDA, (void **)&o_SHCDA);
+}
+
 
 /* ---- NUI（Nuklear）のフォントに日本語を足す ---- */
 typedef void *(*fnNkAdd)(void *atlas, char *cfg);
@@ -1307,6 +1501,7 @@ static void install(void)
     } else if (g_ncs.cap)
         jlog("StackPopString not patched");
 
+    install_fileio();
     init_redirect();
     patch_iat(g_exe, "KERNEL32.dll", "CreateFileW", (void *)my_CFW, (void **)&o_CFW);
     patch_iat(g_exe, "KERNEL32.dll", "CreateFileA", (void *)my_CFA, (void **)&o_CFA);
