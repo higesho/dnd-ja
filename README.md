@@ -48,7 +48,7 @@ GOG.com や Steam で販売されている版を対象にしています。
 | テンプル・オブ・エレメンタル・イーヴル（The Temple of Elemental Evil、2003年） | 公開中 | [TempleOfElementalEvil_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/toee-v1.2) |
 | アル・カディム ～ジーニーの呪い～（Al-Qadim: The Genie's Curse、1994年） | 公開中 | [AlQadim_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/alqadim-v1.3) |
 | デーモンストーン（Forgotten Realms: Demon Stone、2004年） | 公開中 | [DemonStone_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/demonstone-v1.1) |
-| ネヴァーウィンター・ナイツ エンハンスド・エディション（Neverwinter Nights: Enhanced Edition） | 公開中 | [NeverwinterNightsEE_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/nwnee-v1.1) |
+| ネヴァーウィンター・ナイツ エンハンスド・エディション（Neverwinter Nights: Enhanced Edition） | 公開中 | [NeverwinterNightsEE_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/nwnee-v1.2) |
 | ネヴァーウィンター・ナイツ2 エンハンスド・エディション（Neverwinter Nights 2: Enhanced Edition） | 公開中 | [NeverwinterNights2EE_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/nwn2ee-v1.0) |
 | スペルジャマー ～パイレーツ・オブ・リアルムスペース～（Spelljammer: Pirates of Realmspace、1992年） | 公開中 | [Spelljammer_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/spelljammer-v1.2) |
 | デスキープ（DeathKeep、1995年） | 公開中 | [DeathKeep_JP.zip](https://github.com/higesho/dnd-ja/releases/tag/deathkeep-v1.2) |

@@ -1098,6 +1098,18 @@ static DWORD WINAPI test_thread(LPVOID unused)
                 push_key(0x300, a, b);
                 Sleep(60);
                 push_key(0x301, a, b);
+            } else if (!strncmp(line, "text ", 5)) {
+                /* SDL_TEXTINPUT: type, timestamp, windowID, char text[32] */
+                unsigned ev[14];
+                void *w = p_GetWin();
+                size_t n = strcspn(line + 5, "\r\n");
+                memset(ev, 0, sizeof ev);
+                ev[0] = 0x303;
+                ev[1] = p_Ticks();
+                ev[2] = w ? p_WinID(w) : 0;
+                if (n > 31) n = 31;
+                memcpy(&ev[3], line + 5, n);
+                p_Push(ev);
             } else if (sscanf(line, "wait %d", &a) == 1) {
                 Sleep(a);
             }

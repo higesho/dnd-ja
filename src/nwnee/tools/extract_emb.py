@@ -146,15 +146,30 @@ if len(sys.argv) > 1 and sys.argv[1] == 'build':
             if str(r) in jt:
                 tl.setdefault(e, jt[str(r)])
     same = json.load(open(os.path.join(POOL, 'emb_tlk.json'), encoding='utf-8'))
+    # 冒険の名前（module.ifo の Mod_Name）は置き換えない。
+    # ゲームはこの名前でセーブのファイル（<名前>.sav）を作るので、日本語にするとセーブで落ちる
+    modnames = set()
+    for p in sorted(glob.glob(os.path.join(G, r'data\mod\*.mod'))) + sorted(glob.glob(os.path.join(G, r'data\nwm\*.nwm'))):
+        for rr, t, d in keybif.Erf(p).items():
+            if keybif.ext(t) == 'ifo':
+                try:
+                    s = emb_of(gff.load(d)[1].get('Mod_Name'))
+                except Exception:
+                    s = ''
+                if s:
+                    modnames.add(esc(s))
+    print('module names kept in English:', len(modnames))
     n = 0
     outp = os.path.join(G, r'bin\win32\nwnjp\emb.tsv')
     with open(outp, 'w', encoding='utf-8', newline='\n') as f:
         for i, e in ids.items():
+            if e in modnames:
+                continue
             if i in ja:
                 f.write('%s\t%s\n' % (e, ja[i]))
                 n += 1
         for e in same:
-            if e in tl:
+            if e in tl and e not in modnames:
                 f.write('%s\t%s\n' % (e, tl[e]))
                 n += 1
     print('wrote', outp, n, 'missing', len(ids) - sum(1 for i in ids if i in ja))
