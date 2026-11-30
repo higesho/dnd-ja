@@ -721,6 +721,39 @@ static char *unesc_dup(const char *s, size_t n)
     return o;
 }
 
+/* 表の鍵は UTF-8 で書いてあるが、冒険の中の英語の文は cp1252（’ は 0x92 など）なので、
+   非 ASCII の字を含む鍵は cp1252 に直した形も作って両方で引けるようにする。直せない字があれば NULL */
+static char *key_cp1252(const char *k)
+{
+    const char *p;
+    wchar_t *w;
+    char *o;
+    int wn, on;
+    BOOL bad = FALSE;
+    for (p = k; *p && !((u8)*p & 0x80); p++) ;
+    if (!*p) return NULL;
+    wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, k, -1, NULL, 0);
+    if (wn <= 0) return NULL;
+    w = (wchar_t *)malloc(wn * sizeof(wchar_t));
+    MultiByteToWideChar(CP_UTF8, 0, k, -1, w, wn);
+    on = WideCharToMultiByte(1252, WC_NO_BEST_FIT_CHARS, w, -1, NULL, 0, NULL, &bad);
+    if (on <= 0 || bad) { free(w); return NULL; }
+    o = (char *)malloc(on);
+    WideCharToMultiByte(1252, WC_NO_BEST_FIT_CHARS, w, -1, o, on, NULL, &bad);
+    free(w);
+    if (bad) { free(o); return NULL; }
+    return o;
+}
+
+static void emb_put(char *k, char *v, unsigned *n)
+{
+    unsigned h = fnv(k) & (g_embCap - 1);
+    while (g_embKey[h] && strcmp(g_embKey[h], k)) h = (h + 1) & (g_embCap - 1);
+    if (!g_embKey[h]) (*n)++;
+    g_embKey[h] = k;
+    g_embVal[h] = v;
+}
+
 static void load_emb(void)
 {
     wchar_t fp[MAX_PATH];
@@ -733,7 +766,7 @@ static void load_emb(void)
     for (i = 0; i < sz; i++)
         if (d[i] == '\n') n++;
     g_embCap = 1;
-    while (g_embCap < n * 2 + 16) g_embCap <<= 1;
+    while (g_embCap < n * 3 + 16) g_embCap <<= 1;
     g_embKey = (char **)calloc(g_embCap, sizeof(char *));
     g_embVal = (char **)calloc(g_embCap, sizeof(char *));
     n = 0;
@@ -746,15 +779,12 @@ static void load_emb(void)
         if (tab) {
             DWORD ve = e;
             char *k, *v;
-            unsigned h;
             if (ve > tab && d[ve - 1] == '\r') ve--;
             k = unesc_dup((char *)d + i, tab - i);
             v = unesc_dup((char *)d + tab + 1, ve - tab - 1);
-            h = fnv(k) & (g_embCap - 1);
-            while (g_embKey[h] && strcmp(g_embKey[h], k)) h = (h + 1) & (g_embCap - 1);
-            if (!g_embKey[h]) n++;
-            g_embKey[h] = k;
-            g_embVal[h] = v;
+            emb_put(k, v, &n);
+            k = key_cp1252(k);
+            if (k) emb_put(k, v, &n);
         }
         i = e + 1;
     }
@@ -799,7 +829,7 @@ static void map_load(StrMap *m, const wchar_t *name)
     for (i = 0; i < sz; i++)
         if (d[i] == '\n') n++;
     m->cap = 1;
-    while (m->cap < n * 2 + 16) m->cap <<= 1;
+    while (m->cap < n * 3 + 16) m->cap <<= 1;
     m->key = (char **)calloc(m->cap, sizeof(char *));
     m->val = (char **)calloc(m->cap, sizeof(char *));
     for (i = 0; i < sz;) {
@@ -810,20 +840,25 @@ static void map_load(StrMap *m, const wchar_t *name)
         }
         if (tab) {
             DWORD ve = e;
-            char *k, *v;
-            unsigned h, L;
-            int j, have = 0;
+            char *k, *v, *k2;
+            int pass;
             if (ve > tab && d[ve - 1] == '\r') ve--;
             k = unesc_dup((char *)d + i, tab - i);
             v = unesc_dup((char *)d + tab + 1, ve - tab - 1);
-            L = (unsigned)strlen(k);
-            h = fnv_n(k, L) & (m->cap - 1);
-            while (m->key[h] && strcmp(m->key[h], k)) h = (h + 1) & (m->cap - 1);
-            m->key[h] = k;
-            m->val[h] = v;
-            for (j = 0; j < m->nlens; j++)
-                if (m->lens[j] == L) have = 1;
-            if (!have && m->nlens < 512 && L < 65536) m->lens[m->nlens++] = (unsigned short)L;
+            k2 = key_cp1252(k);  /* cp1252 の形でも引けるように（load_emb と同じ） */
+            for (pass = 0; pass < 2; pass++, k = k2) {
+                unsigned h, L;
+                int j, have = 0;
+                if (!k) break;
+                L = (unsigned)strlen(k);
+                h = fnv_n(k, L) & (m->cap - 1);
+                while (m->key[h] && strcmp(m->key[h], k)) h = (h + 1) & (m->cap - 1);
+                m->key[h] = k;
+                m->val[h] = v;
+                for (j = 0; j < m->nlens; j++)
+                    if (m->lens[j] == L) have = 1;
+                if (!have && m->nlens < 512 && L < 65536) m->lens[m->nlens++] = (unsigned short)L;
+            }
         }
         i = e + 1;
     }
