@@ -201,9 +201,41 @@ static const char *ui_lookup(const char *s, size_t n);
 static void *s_vs;
 static unsigned s_cap;
 
+#ifdef NWNJP_TEST
+/* 試験版: 描いた英語の文を drawn.txt に一度ずつ書く（未訳の洗い出し用） */
+static unsigned g_drawnH[16384];
+static void drawn_log(const char *str, int len)
+{
+    unsigned h = 2166136261u, k;
+    int i, alpha = 0;
+    if (len < 3 || len > 200) return;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)str[i];
+        if (c >= 0x80 || c < 0x20) return;
+        if ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') alpha++;
+        h = (h ^ c) * 16777619u;
+    }
+    if (alpha < 3) return;
+    if (!h) h = 1;
+    for (k = h & 16383; g_drawnH[k]; k = (k + 1) & 16383)
+        if (g_drawnH[k] == h) return;
+    g_drawnH[k] = h;
+    {
+        wchar_t fp[MAX_PATH];
+        FILE *f;
+        swprintf_s(fp, MAX_PATH, L"%s\\drawn.txt", g_dir);
+        f = _wfopen(fp, L"ab");
+        if (f) { fwrite(str, 1, len, f); fputc('\n', f); fclose(f); }
+    }
+}
+#endif
+
 static int __fastcall my_TextOut(void *self, const char *str, int len)
 {
     const u8 *s;
+#ifdef NWNJP_TEST
+    if (str && len > 0) drawn_log(str, len);
+#endif
     /* 本体に直に書かれた英語や、セーブの一覧の冒険の名前（判定やファイル名にも使うので中身は変えない）を、
        描くときだけ ui_text.tsv の訳に置き換える */
     if (str && len > 0 && len < 64) {
@@ -666,8 +698,10 @@ static int ends_w(const wchar_t *p, const wchar_t *suf)
 
 /* 読み替えの表: 元のパスの末尾 → nwnjp の中のファイル */
 static const wchar_t *g_redirSuf[] = {L"\\lang\\en\\data\\dialog.tlk", L"\\data\\nwm\\repository.json",
-                                      L"\\data\\mod\\repository.json", L"\\data\\tlk\\ossian.tlk"};
-static const wchar_t *g_redirName[] = {L"dialog.tlk", L"repo_nwm.json", L"repo_mod.json", L"ossian.tlk"};
+                                      L"\\data\\mod\\repository.json", L"\\data\\tlk\\ossian.tlk",
+                                      L"\\data\\tlk\\dla.tlk", L"\\data\\tlk\\tyrants.tlk"};
+static const wchar_t *g_redirName[] = {L"dialog.tlk", L"repo_nwm.json", L"repo_mod.json", L"ossian.tlk",
+                                       L"dla.tlk", L"tyrants.tlk"};
 #define NREDIR (sizeof(g_redirName) / sizeof(g_redirName[0]))
 static wchar_t g_redirPath[NREDIR][MAX_PATH];
 static int g_redirOk[NREDIR];
@@ -966,6 +1000,69 @@ static int my_PopStr(void *vm, ExoStr *out)
         }
     }
     return r;
+}
+
+/* オプション画面などの Nuklear の文。設定の名前から自動で作られた英語の見出し（「Game Auto Pause On Focus Loss」など）を、
+   描くときに ui_text.tsv の訳に置き換える。nk_widget_text と nk_draw_text（記号がないので番地と中身で確かめる）の頭を書き換える */
+static void write_jump(BYTE *at, void *to);
+static HMODULE g_exe;
+#define RVA_NK_WIDGET_TEXT 0xa75460
+#define RVA_NK_DRAW_TEXT   0xa81600
+typedef void (*fnNkText)(void *a, void *rect, const char *str, int len, void *e, UINT64 f, UINT64 g);
+static fnNkText o_NkWidgetText, o_NkDrawText;
+
+static const char *nk_tr(const char *str, int *len)
+{
+    const char *j;
+    if (!str || *len <= 0 || *len >= 96) return str;
+#ifdef NWNJP_TEST
+    drawn_log(str, *len);
+#endif
+    j = g_ui.cap ? map_get(&g_ui, str, (size_t)*len) : NULL;
+    if (!j) return str;
+    *len = (int)strlen(j);
+    return j;
+}
+
+static void my_NkWidgetText(void *out, void *rect, const char *str, int len, void *t, UINT64 align, UINT64 font)
+{
+    if (!out) return;
+    str = nk_tr(str, &len);
+    o_NkWidgetText(out, rect, str, len, t, align, font);
+}
+
+static void my_NkDrawText(void *b, void *rect, const char *str, int len, void *font, UINT64 bg, UINT64 fg)
+{
+    if (!b) return;
+    str = nk_tr(str, &len);
+    o_NkDrawText(b, rect, str, len, font, bg, fg);
+}
+
+/* 頭の「test rcx,rcx / je ret」(9 バイト) は呼ぶ側で済ませ、続く 5 バイトを写して元へ戻る */
+static void *nk_hook(BYTE *fn, const BYTE *sig, void *to)
+{
+    BYTE *t;
+    if (memcmp(fn, sig, 14)) return NULL;
+    t = (BYTE *)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return NULL;
+    memcpy(t, fn + 9, 5);
+    t[5] = 0xFF;
+    t[6] = 0x25;
+    *(DWORD *)(t + 7) = 0;
+    *(void **)(t + 11) = fn + 14;
+    write_jump(fn, to);
+    return t;
+}
+
+static void nk_install(void)
+{
+    static const BYTE sigW[14] = {0x48, 0x85, 0xc9, 0x0f, 0x84, 0x8d, 0x03, 0x00, 0x00, 0x48, 0x8b, 0xc4, 0x53, 0x55};
+    static const BYTE sigD[14] = {0x48, 0x85, 0xc9, 0x0f, 0x84, 0xc2, 0x01, 0x00, 0x00, 0x4c, 0x8b, 0xdc, 0x55, 0x56};
+    BYTE *b = (BYTE *)g_exe;
+    if (!g_ui.cap || !b) return;
+    o_NkWidgetText = (fnNkText)nk_hook(b + RVA_NK_WIDGET_TEXT, sigW, (void *)my_NkWidgetText);
+    o_NkDrawText = (fnNkText)nk_hook(b + RVA_NK_DRAW_TEXT, sigD, (void *)my_NkDrawText);
+    jlog("nuklear text %d %d", o_NkWidgetText != NULL, o_NkDrawText != NULL);
 }
 
 /* 冒険の名前（module.ifo の Mod_Name）はセーブのファイル名になるので訳さない。
@@ -1474,7 +1571,7 @@ static int load_charset(void)
     /* nwnjp の訳のファイルから U+0100 以上の字を集める＋かな・記号 */
     static u8 used[65536];
     static const wchar_t *files[] = {L"dialog.tlk", L"emb.tsv", L"repo_nwm.json", L"repo_mod.json", L"ncs.tsv",
-                                     L"ossian.tlk", L"emb_mn.tsv", L"ui_text.tsv"};
+                                     L"ossian.tlk", L"emb_mn.tsv", L"ui_text.tsv", L"dla.tlk", L"tyrants.tlk"};
     DWORD sz;
     u8 *d;
     unsigned i, k, f;
@@ -1611,6 +1708,7 @@ static void install(void)
         jlog("ReadFieldCExoLocString not patched");
 
     map_load(&g_ui, L"ui_text.tsv");
+    nk_install();
     map_load(&g_ncs, L"ncs.tsv");
     fn = (BYTE *)ex("?StackPopString@CVirtualMachine@@QEAAHPEAVCExoString@@@Z");
     if (g_ncs.cap && fn && p_ExoAssign &&

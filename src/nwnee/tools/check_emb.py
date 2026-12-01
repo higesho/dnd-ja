@@ -6,7 +6,7 @@ from unify_ja import finish, JCH
 
 kind = sys.argv[1] if len(sys.argv) > 1 else 'E'
 ids = {}
-for pf in (('emb.tsv', 'emb_dlc.tsv') if kind == 'E' else ('ncs.tsv', 'ncs_dlc.tsv')):
+for pf in {'E': ('emb.tsv', 'emb_dlc.tsv'), 'S': ('ncs.tsv', 'ncs_dlc.tsv'), 'F': ('emb_dlc2.tsv',), 'U': ('ncs_dlc2.tsv',)}[kind]:
     pool = os.path.join(POOL, pf)
     if not os.path.exists(pool):
         continue

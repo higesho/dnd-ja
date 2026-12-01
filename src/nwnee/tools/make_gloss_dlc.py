@@ -9,7 +9,7 @@ for t in load_en().values():
     for w in re.findall(r"[a-z][a-z'\-]+", t):
         words[w] += 1
 rows = {}
-for p in sorted(glob.glob(os.path.join(CHUNKS, 'TD*.tsv'))):
+for p in sorted(glob.glob(os.path.join(CHUNKS, "TD*.tsv")) + glob.glob(os.path.join(CHUNKS, "TF*.tsv"))):
     if p.endswith('.gloss.tsv'):
         continue
     name = os.path.basename(p)[:-4]

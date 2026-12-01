@@ -124,14 +124,14 @@ def collect():
 
 if len(sys.argv) > 1 and sys.argv[1] == 'build':
     ids = {}
-    for pf in ('emb.tsv', 'emb_dlc.tsv'):
+    for pf in ('emb.tsv', 'emb_dlc.tsv', 'emb_dlc2.tsv'):
         if not os.path.exists(os.path.join(POOL, pf)):
             continue
         for ln in open(os.path.join(POOL, pf), encoding='utf-8'):
             a = ln.rstrip('\n').split('\t', 1)
             ids[int(a[0])] = a[1]
     ja = {}
-    for p in sorted(glob.glob(os.path.join(OUTD, 'E*.tsv'))):
+    for p in sorted(glob.glob(os.path.join(OUTD, 'E*.tsv'))) + sorted(glob.glob(os.path.join(OUTD, 'F*.tsv'))):
         for ln in open(p, encoding='utf-8-sig'):
             a = ln.rstrip('\n').split('\t', 1)
             if len(a) == 2 and a[0].strip().isdigit():
