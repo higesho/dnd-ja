@@ -826,6 +826,11 @@ static unsigned g_cmdArgs[NCMD];
 typedef struct { char **key, **val; unsigned cap; unsigned short lens[512]; int nlens; } StrMap;
 static StrMap g_ncs;
 
+/* 型: 鍵に {} を含む行（例 "{} paralyzes {}!" → "{1}は{2}を麻痺させた！"）。名前などを挟んでつないだ文を語順ごと置き換える */
+#define NTMPL 256
+static struct { const char *key, *val; } g_tmpl[NTMPL];
+static int g_ntmpl;
+
 static unsigned fnv_n(const char *s, size_t n)
 {
     unsigned h = 2166136261u;
@@ -858,6 +863,10 @@ static void map_load(StrMap *m, const wchar_t *name)
         t = strchr(s, '\t');
         if (!t) continue;
         *t++ = 0;
+        if (m == &g_ncs && strstr(s, "{}")) {
+            if (g_ntmpl < NTMPL) { g_tmpl[g_ntmpl].key = s; g_tmpl[g_ntmpl].val = t; g_ntmpl++; }
+            continue;
+        }
         L = (unsigned)strlen(s);
         h = fnv_n(s, L) & (m->cap - 1);
         while (m->key[h] && strcmp(m->key[h], s)) h = (h + 1) & (m->cap - 1);
@@ -882,7 +891,66 @@ static const char *map_get(StrMap *m, const char *s, size_t n)
     return NULL;
 }
 
-/* 丸ごと一致、なければ先頭（鍵が空白か : で終わる）・末尾（鍵が空白で始まる）の一致。結果は malloc */
+/* 型 k（{} で区切った定数の並び）に s が合えば、訳 v の {1}{2}…（または順に {}）に挟まれた部分を入れて返す。結果は malloc */
+static char *tmpl_try(const char *s, const char *k, const char *v)
+{
+    const char *cap[8];
+    size_t capl[8], n = strlen(s), pos = 0, outn;
+    int nc = 0, seq = 0;
+    const char *p = k;
+    char *o, *q;
+    for (;;) {
+        const char *br = strstr(p, "{}");
+        size_t sl = br ? (size_t)(br - p) : strlen(p);
+        if (p == k) {                       /* 最初の定数は頭に合う */
+            if (sl > n || memcmp(s, p, sl)) return NULL;
+            pos = sl;
+        } else if (!br) {                   /* 最後の定数は尻に合う */
+            if (sl > n - pos || memcmp(s + n - sl, p, sl)) return NULL;
+            if (n - sl <= (size_t)(cap[nc - 1] - s)) return NULL;
+            capl[nc - 1] = n - sl - (cap[nc - 1] - s);
+            pos = n;
+        } else {                            /* 途中の定数は前から探す（挟む部分は 1 字以上） */
+            const char *f;
+            char seg[256];
+            if (sl == 0 || sl >= sizeof seg) return NULL;
+            memcpy(seg, p, sl);
+            seg[sl] = 0;
+            f = pos + 1 <= n ? strstr(s + pos + 1, seg) : NULL;
+            if (!f) return NULL;
+            capl[nc - 1] = (size_t)(f - cap[nc - 1]);
+            pos = (size_t)(f - s) + sl;
+        }
+        if (!br) break;
+        if (nc >= 8 || pos >= n) return NULL;
+        cap[nc] = s + pos;
+        capl[nc] = 0;
+        nc++;
+        p = br + 2;
+        if (!*p) {                          /* 型が {} で終わる: 残り全部 */
+            capl[nc - 1] = n - pos;
+            break;
+        }
+    }
+    outn = strlen(v) + n + 1;
+    o = (char *)malloc(outn);
+    if (!o) return NULL;
+    q = o;
+    for (p = v; *p;) {
+        int idx = -1;
+        if (p[0] == '{' && p[1] == '}') { idx = seq++; p += 2; }
+        else if (p[0] == '{' && p[1] >= '1' && p[1] <= '8' && p[2] == '}') { idx = p[1] - '1'; p += 3; }
+        if (idx >= 0) {
+            if (idx < nc) { memcpy(q, cap[idx], capl[idx]); q += capl[idx]; }
+            continue;
+        }
+        *q++ = *p++;
+    }
+    *q = 0;
+    return o;
+}
+
+/* 丸ごと一致、型、なければ先頭（鍵が空白か : で終わる）・末尾（鍵が空白で始まる）の一致。結果は malloc */
 static char *ncs_tr(const char *s)
 {
     size_t n = strlen(s), pl = 0, sl = 0, a, b, mid;
@@ -892,6 +960,10 @@ static char *ncs_tr(const char *s)
     if (n < 2) return NULL;
     j = map_get(&g_ncs, s, n);
     if (j) return _strdup(j);
+    for (k = 0; k < g_ntmpl; k++) {
+        o = tmpl_try(s, g_tmpl[k].key, g_tmpl[k].val);
+        if (o) return o;
+    }
     for (k = 0; k < g_ncs.nlens; k++) {
         size_t L = g_ncs.lens[k];
         const char *v;

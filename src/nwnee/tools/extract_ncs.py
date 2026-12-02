@@ -69,10 +69,21 @@ if len(sys.argv) > 1 and sys.argv[1] == 'build':
     outp = os.path.join(G, r'bin\win32\nwnjp\ncs.tsv')
     n = 0
     with open(outp, 'w', encoding='utf-8', newline='\n') as f:
+        done = set()
         for i, e in ids.items():
             if i in ja and ja[i] != e:
                 f.write('%s\t%s\n' % (e, ja[i]))
+                done.add(e)
                 n += 1
+        # v1.8 で足した文（英文<TAB>訳。台本で画面に出る短い文・決まり文句）
+        addp = os.path.join(G, r'jp_work\translation\ncs_add.tsv')
+        if os.path.exists(addp):
+            for ln in open(addp, encoding='utf-8-sig'):
+                a = ln.rstrip('\r\n').split('\t')
+                if len(a) >= 2 and a[0] and not a[0].startswith('#') and a[0] not in done:
+                    f.write('%s\t%s\n' % (a[0], a[1]))
+                    done.add(a[0])
+                    n += 1
     print('wrote', outp, n)
     sys.exit()
 
