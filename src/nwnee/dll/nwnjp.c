@@ -960,9 +960,518 @@ static const char *ui_lookup(const char *s, size_t n)
     return map_get(&g_ui, s, n);
 }
 
+/* ---- 無限のダンジョンの、語を並べて作る文の型（idtmpl.tsv）----
+   S の台本の中では部品の文字列は訳さず、SetCustomToken に渡す時に行ごとに型（T）を当てて日本語の文に組み直す。
+   N の型（迷宮の名前）はどの台本でも丸ごと一致すれば訳す。 */
+typedef struct { const char *lit; int len; char *name; int type; } ITok;   /* lit が NULL なら差し込み */
+typedef struct { ITok *tok; int ntok; char *ja; } ITmpl;
+typedef struct { char *name; char **cand; char **eng; int n, cap; } IType;
+typedef struct { size_t pos, len; const char *eng; } ICap;
+typedef struct { char *p; size_t n, cap; } IBuf;
+static ITmpl *g_it, *g_in;
+static int g_nit, g_nin;
+static IType *g_ity;
+static int g_nity;
+static StrMap g_iw, g_ig;           /* 語の訳（"種類\x01英語"）、種類のない語の訳 */
+static char **g_iscr;
+static int g_niscr;
+static int g_inToken;
+typedef int (*fnSetTok)(void *self, int cmd, int args);
+static fnSetTok o_SetTok;
+
+static void map_put(StrMap *m, char *k, char *v)
+{
+    unsigned h;
+    if (!m->cap) {
+        m->cap = 4096;
+        m->key = (char **)calloc(m->cap, sizeof(char *));
+        m->val = (char **)calloc(m->cap, sizeof(char *));
+    }
+    h = fnv_n(k, strlen(k)) & (m->cap - 1);
+    while (m->key[h] && strcmp(m->key[h], k)) h = (h + 1) & (m->cap - 1);
+    m->key[h] = k;
+    m->val[h] = v;
+}
+
+static int ity_find(const char *name, int len)
+{
+    int i;
+    for (i = 0; i < g_nity; i++)
+        if ((int)strlen(g_ity[i].name) == len && !memcmp(g_ity[i].name, name, len)) return i;
+    return -1;
+}
+
+static void ity_add(const char *type, char *cand, char *eng)
+{
+    int i = ity_find(type, (int)strlen(type));
+    IType *t;
+    if (i < 0) {
+        g_ity = (IType *)realloc(g_ity, (g_nity + 1) * sizeof(IType));
+        t = &g_ity[g_nity++];
+        memset(t, 0, sizeof(*t));
+        t->name = _strdup(type);
+    } else
+        t = &g_ity[i];
+    if (t->n == t->cap) {
+        t->cap = t->cap ? t->cap * 2 : 16;
+        t->cand = (char **)realloc(t->cand, t->cap * sizeof(char *));
+        t->eng = (char **)realloc(t->eng, t->cap * sizeof(char *));
+    }
+    t->cand[t->n] = cand;
+    t->eng[t->n++] = eng;
+}
+
+/* 英語の型を部品に分ける。差し込みの種類は名前の末尾の数字を除いたもの */
+static void it_parse(ITmpl *t, char *en, char *ja)
+{
+    char *p = en;
+    t->tok = (ITok *)calloc(64, sizeof(ITok));
+    t->ntok = 0;
+    t->ja = ja;
+    while (*p && t->ntok < 64) {
+        ITok *k = &t->tok[t->ntok++];
+        if (*p == '{') {
+            char *e = strchr(p, '}');
+            int L;
+            if (!e) break;
+            k->name = (char *)malloc(e - p);
+            memcpy(k->name, p + 1, e - p - 1);
+            k->name[e - p - 1] = 0;
+            L = (int)strlen(k->name);
+            while (L > 1 && k->name[L - 1] >= '0' && k->name[L - 1] <= '9') L--;
+            k->type = ity_find(k->name, L);
+            p = e + 1;
+        } else {
+            char *e = strchr(p, '{');
+            if (!e) e = p + strlen(p);
+            k->lit = p;
+            k->len = (int)(e - p);
+            p = e;
+        }
+    }
+}
+
+static void load_idtmpl(void)
+{
+    wchar_t fp[MAX_PATH];
+    DWORD sz, i;
+    u8 *d;
+    struct { char *en, *ja; int n; } pend[512];
+    int np = 0, k;
+    swprintf_s(fp, MAX_PATH, L"%s\\idtmpl.tsv", g_dir);
+    d = read_all(fp, &sz);
+    if (!d) return;
+    for (i = 0; i < sz;) {
+        DWORD e = i;
+        char *line, *f[5];
+        int nf = 0;
+        while (e < sz && d[e] != '\n') e++;
+        line = (char *)malloc(e - i + 1);
+        memcpy(line, d + i, e - i);
+        line[e - i] = 0;
+        if (e > i && line[e - i - 1] == '\r') line[e - i - 1] = 0;
+        i = e + 1;
+        if (!line[0] || line[0] == '#') { free(line); continue; }
+        f[nf++] = line;
+        for (char *q = line; *q && nf < 5; q++)
+            if (*q == '\t') { *q = 0; f[nf++] = q + 1; }
+        if (line[0] == 'S' && nf >= 2) {
+            g_iscr = (char **)realloc(g_iscr, (g_niscr + 1) * sizeof(char *));
+            g_iscr[g_niscr++] = f[1];
+        } else if (line[0] == 'W' && nf >= 4) {
+            char *key, *c;
+            if (!strcmp(f[2], "_")) f[2][0] = 0;     /* 「_」は空の文字列 */
+            if (!strcmp(f[3], "_")) f[3][0] = 0;
+            key = (char *)malloc(strlen(f[1]) + strlen(f[2]) + 2);
+            sprintf(key, "%s\x01%s", f[1], f[2]);
+            map_put(&g_iw, key, f[3]);
+            if (!strchr(f[1], '@')) {
+                const char *al;
+                ity_add(f[1], f[2], f[2]);
+                if ((c = key_cp1252(f[2])) != NULL) ity_add(f[1], c, f[2]);
+                /* 台本の文字列の表で先に訳されていても引けるように */
+                if (f[2][0] && (al = map_get(&g_ncs, f[2], strlen(f[2]))) != NULL) ity_add(f[1], (char *)al, f[2]);
+            }
+        } else if (line[0] == 'G' && nf >= 3) {
+            char *c = key_cp1252(f[1]);
+            map_put(&g_ig, f[1], f[2]);
+            if (c) map_put(&g_ig, c, f[2]);
+        } else if ((line[0] == 'T' || line[0] == 'N') && nf >= 3 && np < 512) {
+            pend[np].en = f[1];
+            pend[np].ja = f[2];
+            pend[np++].n = line[0] == 'N';
+        }
+    }
+    free(d);
+    /* 語の候補は長いものから試す（「There are bloody」を「There are」より先に） */
+    for (k = 0; k < g_nity; k++) {
+        IType *t = &g_ity[k];
+        int a, b;
+        for (a = 1; a < t->n; a++)
+            for (b = a; b > 0 && strlen(t->cand[b - 1]) < strlen(t->cand[b]); b--) {
+                char *x = t->cand[b], *y = t->eng[b];
+                t->cand[b] = t->cand[b - 1];
+                t->eng[b] = t->eng[b - 1];
+                t->cand[b - 1] = x;
+                t->eng[b - 1] = y;
+            }
+    }
+    /* 型は語の種類がそろってから分ける */
+    g_it = (ITmpl *)calloc(np + 1, sizeof(ITmpl));
+    g_in = (ITmpl *)calloc(np + 1, sizeof(ITmpl));
+    for (k = 0; k < np; k++) {
+        if (pend[k].n) it_parse(&g_in[g_nin++], pend[k].en, pend[k].ja);
+        else it_parse(&g_it[g_nit++], pend[k].en, pend[k].ja);
+    }
+    jlog("idtmpl S=%d T=%d N=%d types=%d", g_niscr, g_nit, g_nin, g_nity);
+}
+
+static const char *memfind(const char *h, size_t hn, const char *nd, size_t nn)
+{
+    size_t i;
+    if (nn > hn) return NULL;
+    for (i = 0; i + nn <= hn; i++)
+        if (h[i] == nd[0] && !memcmp(h + i, nd, nn)) return h + i;
+    return NULL;
+}
+
+/* 差し込みの値が訳せる（表にある、または英字を含まない）か */
+static int it_known(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z')) break;
+    if (i == n) return 1;
+    return map_get(&g_ig, s, n) || map_get(&g_ncs, s, n);
+}
+
+static int it_match(ITmpl *t, int ti, const char *s, size_t pos, size_t n, ICap *cap)
+{
+    ITok *k;
+    if (ti == t->ntok) return pos == n;
+    k = &t->tok[ti];
+    if (k->lit) {
+        if (n - pos < (size_t)k->len || memcmp(s + pos, k->lit, k->len)) return 0;
+        return it_match(t, ti + 1, s, pos + k->len, n, cap);
+    }
+    if (k->type >= 0) {
+        IType *ty = &g_ity[k->type];
+        int c;
+        for (c = 0; c < ty->n; c++) {
+            size_t L = strlen(ty->cand[c]);
+            if (L <= n - pos && !memcmp(s + pos, ty->cand[c], L)) {
+                cap[ti].pos = pos;
+                cap[ti].len = L;
+                cap[ti].eng = ty->eng[c];
+                if (it_match(t, ti + 1, s, pos + L, n, cap)) return 1;
+            }
+        }
+        return 0;
+    }
+    cap[ti].pos = pos;
+    cap[ti].eng = NULL;
+    if (ti + 1 == t->ntok) {
+        cap[ti].len = n - pos;
+        return 1;
+    }
+    if (t->tok[ti + 1].lit) {
+        /* 区切りが何通りもあるときは、表で訳せる区切り（または日本語だけの値）を先に試す */
+        const ITok *nx = &t->tok[ti + 1];
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            const char *q = s + pos;
+            while ((q = memfind(q, n - (q - s), nx->lit, nx->len)) != NULL) {
+                size_t L = q - (s + pos);
+                if (it_known(s + pos, L) == !pass) {
+                    cap[ti].pos = pos;
+                    cap[ti].eng = NULL;
+                    cap[ti].len = L;
+                    if (it_match(t, ti + 1, s, q - s, n, cap)) return 1;
+                }
+                q++;
+            }
+        }
+        return 0;
+    }
+    {
+        size_t e;
+        for (e = pos; e <= n; e++) {
+            cap[ti].len = e - pos;
+            if (it_match(t, ti + 1, s, e, n, cap)) return 1;
+        }
+    }
+    return 0;
+}
+
+static void ib_add(IBuf *b, const char *s, size_t n)
+{
+    if (b->n + n + 1 > b->cap) {
+        b->cap = (b->n + n + 1) * 2 + 64;
+        b->p = (char *)realloc(b->p, b->cap);
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+static void it_free_render(IBuf *b, const char *s, size_t n, const char *type, int depth);
+
+/* 型の日本語の側を組み立てる。{名前}・{名前@形}・{名前|中身}（訳の * を中身に） */
+static void it_render(IBuf *b, ITmpl *t, const char *s, ICap *cap, const char *ja, size_t jn, int depth)
+{
+    size_t i = 0;
+    while (i < jn) {
+        size_t st = i, e, bar = 0, at = 0;
+        int lvl = 0, ti;
+        if (ja[i] != '{') {
+            while (i < jn && ja[i] != '{') i++;
+            ib_add(b, ja + st, i - st);
+            continue;
+        }
+        for (e = i; e < jn; e++) {
+            if (ja[e] == '{') lvl++;
+            else if (ja[e] == '}' && --lvl == 0) break;
+            else if (lvl == 1 && ja[e] == '|' && !bar) bar = e;
+            else if (lvl == 1 && ja[e] == '@' && !bar && !at) at = e;
+        }
+        if (e >= jn) { ib_add(b, ja + i, jn - i); return; }
+        {
+            size_t ne = at ? at : bar ? bar : e;
+            const char *nm = ja + i + 1;
+            size_t nl = ne - i - 1;
+            char tw[64];
+            const char *tr = NULL;
+            IBuf v = {0};
+            for (ti = 0; ti < t->ntok; ti++)
+                if (!t->tok[ti].lit && strlen(t->tok[ti].name) == nl && !memcmp(t->tok[ti].name, nm, nl)) break;
+            if (ti < t->ntok) {
+                ITok *k = &t->tok[ti];
+                if (k->type >= 0 && cap[ti].eng) {
+                    char key[512];
+                    size_t fl = at ? (bar ? bar : e) - at : 0;
+                    _snprintf_s(tw, sizeof(tw), _TRUNCATE, "%s%.*s", g_ity[k->type].name, (int)fl, at ? ja + at : "");
+                    _snprintf_s(key, sizeof(key), _TRUNCATE, "%s\x01%s", tw, cap[ti].eng);
+                    tr = map_get(&g_iw, key, strlen(key));
+                    if (tr) ib_add(&v, tr, strlen(tr));
+                    else ib_add(&v, s + cap[ti].pos, cap[ti].len);
+                } else {
+                    size_t L = strlen(k->name);
+                    while (L > 1 && k->name[L - 1] >= '0' && k->name[L - 1] <= '9') L--;
+                    _snprintf_s(tw, sizeof(tw), _TRUNCATE, "%.*s", (int)L, k->name);
+                    it_free_render(&v, s + cap[ti].pos, cap[ti].len, tw, depth);
+                }
+            }
+            if (bar) {
+                IBuf in = {0};
+                const char *star = v.p ? strchr(v.p, '*') : NULL;
+                it_render(&in, t, s, cap, ja + bar + 1, e - bar - 1, depth);
+                if (star) {
+                    ib_add(b, v.p, star - v.p);
+                    if (in.p) ib_add(b, in.p, in.n);
+                    ib_add(b, star + 1, strlen(star + 1));
+                } else {
+                    if (in.p) ib_add(b, in.p, in.n);
+                    if (v.p) ib_add(b, v.p, v.n);
+                }
+                free(in.p);
+            } else if (v.p)
+                ib_add(b, v.p, v.n);
+            free(v.p);
+        }
+        i = e + 1;
+    }
+}
+
+static int it_try(IBuf *b, ITmpl *arr, int cnt, const char *s, size_t n, int depth)
+{
+    int i;
+    ICap cap[64];
+    if (depth > 3) return 0;
+    for (i = 0; i < cnt; i++) {
+        ITmpl *t = &arr[i];
+        if (t->tok[0].lit && (n < (size_t)t->tok[0].len || memcmp(s, t->tok[0].lit, t->tok[0].len))) continue;
+        if (it_match(t, 0, s, 0, n, cap)) {
+            it_render(b, t, s, cap, t->ja, strlen(t->ja), depth + 1);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 種類のない差し込み: 色の印をはがし、語・台本の文字列の表・N の型の順に訳す。lv・lvs は階の並び */
+static void it_free_render(IBuf *b, const char *s, size_t n, const char *type, int depth)
+{
+    const char *v;
+    size_t i;
+    if (!n) return;
+    if (n > 6 && s[0] == '<' && s[1] == 'c' && !memcmp(s + n - 4, "</c>", 4)) {
+        const char *gt = memchr(s, '>', n - 4);
+        if (gt) {
+            ib_add(b, s, gt + 1 - s);
+            it_free_render(b, gt + 1, (s + n - 4) - (gt + 1), type, depth);
+            ib_add(b, "</c>", 4);
+            return;
+        }
+    }
+    if (!strcmp(type, "lv") || !strcmp(type, "lvs")) {
+        for (i = 0; i < n;) {
+            if (n - i >= 6 && !memcmp(s + i, "Level ", 6)) { i += 6; continue; }
+            if (s[i] >= '0' && s[i] <= '9') {
+                size_t st = i;
+                while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+                ib_add(b, s + st, i - st);
+                if (type[2] == 0) ib_add(b, "階", strlen("階"));
+                continue;
+            }
+            if (n - i >= 2 && !memcmp(s + i, ", ", 2)) { ib_add(b, "・", strlen("・")); i += 2; continue; }
+            if (n - i >= 5 && !memcmp(s + i, " and ", 5)) { ib_add(b, "・", strlen("・")); i += 5; continue; }
+            ib_add(b, s + i, 1);
+            i++;
+        }
+        return;
+    }
+    if ((v = map_get(&g_ig, s, n)) != NULL || (v = map_get(&g_ncs, s, n)) != NULL) {
+        ib_add(b, v, strlen(v));
+        return;
+    }
+    if (it_try(b, g_in, g_nin, s, n, depth)) return;
+    ib_add(b, s, n);
+}
+
+static int it_script_listed(void *vm)
+{
+    int lvl, i;
+    const char *nm;
+    int nl;
+    if (!g_niscr || !vm) return 0;
+    lvl = *(int *)((char *)vm + 0x24);
+    if (lvl < 0 || lvl > 7) return 0;
+    nm = *(const char **)((char *)vm + 0x40 + lvl * 0xA0);
+    nl = *(int *)((char *)vm + 0x48 + lvl * 0xA0);
+    if (!nm || nl < 8 || _strnicmp(nm + 3, "_id1_", 5)) return 0;
+    for (i = 0; i < g_niscr; i++)
+        if ((int)strlen(g_iscr[i]) == nl && !_strnicmp(g_iscr[i], nm, nl)) return 1;
+    return 0;
+}
+
+static int my_SetTok(void *self, int cmd, int args)
+{
+    int r;
+    g_inToken++;
+    r = o_SetTok(self, cmd, args);
+    g_inToken--;
+    return r;
+}
+
+static char *ncs_partial(const char *s);
+
+/* S の台本の SetCustomToken の文を行ごとに訳す */
+static char *it_token(const char *s)
+{
+    IBuf b = {0};
+    const char *p = s;
+    int changed = 0;
+    for (;;) {
+        const char *e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        const char *v;
+        if (n && it_try(&b, g_it, g_nit, p, n, 0)) changed = 1;
+        else if (n && (v = map_get(&g_ncs, p, n)) != NULL) { ib_add(&b, v, strlen(v)); changed = 1; }
+        else if (n) {
+            char *line = (char *)malloc(n + 1), *t;
+            memcpy(line, p, n);
+            line[n] = 0;
+            t = ncs_partial(line);
+            if (t) { ib_add(&b, t, strlen(t)); free(t); changed = 1; }
+            else ib_add(&b, p, n);
+            free(line);
+        }
+        if (!e) break;
+        ib_add(&b, "\n", 1);
+        p = e + 1;
+    }
+    if (!changed) { free(b.p); return NULL; }
+    if (!b.p) ib_add(&b, "", 0);
+    return b.p;
+}
+
+/* 先頭・末尾が表の文と一致する部分を訳す（前からの方式）。訳せなければ NULL */
+static char *ncs_partial(const char *s)
+{
+    const char *pj = NULL, *sj = NULL;
+    size_t n = strlen(s), pl = 0, sl = 0;
+    int k;
+    if (!strchr(s, ' ')) return NULL;
+    for (k = 0; k < g_ncs.nlens; k++) {
+        size_t L = g_ncs.lens[k];
+        const char *v;
+        if (L >= n || L < 3) continue;
+        if (L > pl && (v = map_get(&g_ncs, s, L))) { pj = v; pl = L; }
+        if (L > sl && (v = map_get(&g_ncs, s + n - L, L))) { sj = v; sl = L; }
+    }
+    if (pl + sl > n) sl = 0;
+    if (pj || sj) {
+        size_t a = pj ? strlen(pj) : 0, b = sj ? strlen(sj) : 0;
+        char *buf = (char *)malloc(a + b + n + 1);
+        memcpy(buf, pj ? pj : s, pj ? a : 0);
+        memcpy(buf + (pj ? a : 0), s + pl, n - pl - sl);
+        memcpy(buf + (pj ? a : 0) + n - pl - sl, sj ? sj : "", b);
+        buf[(pj ? a : 0) + n - pl - sl + b] = 0;
+        return buf;
+    }
+    return NULL;
+}
+
+#ifdef NWNJP_TEST
+/* 試験版: nwnjp\idtest.txt の各行を型に通して記録する */
+static void it_selftest(void)
+{
+    wchar_t fp[MAX_PATH];
+    DWORD sz, i;
+    u8 *d;
+    swprintf_s(fp, MAX_PATH, L"%s\\idtest.txt", g_dir);
+    d = read_all(fp, &sz);
+    if (!d) return;
+    for (i = 0; i < sz;) {
+        DWORD e = i;
+        char *line, *t, *q;
+        while (e < sz && d[e] != '\n') e++;
+        line = (char *)malloc(e - i + 1);
+        memcpy(line, d + i, e - i);
+        line[e - i] = 0;
+        if (e > i && line[e - i - 1] == '\r') line[e - i - 1] = 0;
+        for (q = line; *q; q++)
+            if (q[0] == '\\' && q[1] == 'n') { q[0] = '\n'; memmove(q + 1, q + 2, strlen(q + 2) + 1); }
+        t = line[0] ? it_token(line) : NULL;
+        jlog("selftest %s\n  => %s", line, t ? t : "(none)");
+        free(t);
+        free(line);
+        i = e + 1;
+    }
+    free(d);
+}
+#endif
+
 static int my_PopStr(void *vm, ExoStr *out)
 {
     int r = o_PopStr(vm, out);
+#ifdef NWNJP_TEST
+    if (r && out && out->s && g_inToken && vm) {
+        int lvl = *(int *)((char *)vm + 0x24);
+        const char *nm = (lvl >= 0 && lvl < 8) ? *(const char **)((char *)vm + 0x40 + lvl * 0xA0) : NULL;
+        jlog("token lvl=%d script=%s listed=%d: %.120s", lvl, nm ? nm : "?", it_script_listed(vm), out->s);
+    }
+#endif
+    if (r && out && out->s && (g_niscr || g_nin) && it_script_listed(vm)) {
+        char *t;
+        if (!g_inToken || !out->s[0]) return r;
+        t = it_token(out->s);
+        if (t) {
+            p_ExoAssign(out, t);
+            free(t);
+        }
+        return r;
+    }
     if (r && out && out->s && g_ncs.cap) {
         const char *s = out->s, *j, *pj = NULL, *sj = NULL;
         size_t n = strlen(s), pl = 0, sl = 0;
@@ -972,6 +1481,14 @@ static int my_PopStr(void *vm, ExoStr *out)
         if (j) {
             p_ExoAssign(out, j);
             return r;
+        }
+        if (g_nin && n > 8) {
+            IBuf b = {0};
+            if (it_try(&b, g_in, g_nin, s, n, 0)) {
+                p_ExoAssign(out, b.p);
+                free(b.p);
+                return r;
+            }
         }
         if (!strchr(s, ' ')) return r;
         for (k = 0; k < g_ncs.nlens; k++) {
@@ -1717,6 +2234,19 @@ static void install(void)
         write_jump(fn, (void *)my_PopStr);
     } else if (g_ncs.cap)
         jlog("StackPopString not patched");
+    load_idtmpl();
+    fn = (BYTE *)ex("?ExecuteCommandSetCustomToken@CNWSVirtualMachineCommands@@QEAAHHH@Z");
+    if (o_PopStr && g_niscr && fn &&
+        !memcmp(fn, "\x40\x57\x41\x56\x41\x57\x48\x83\xEC\x40\x48\xC7\x44\x24\x20\xFE\xFF\xFF\xFF", 19)) {
+        o_SetTok = (fnSetTok)make_tramp(fn, 19);
+        write_jump(fn, (void *)my_SetTok);
+    } else if (g_niscr) {
+        jlog("SetCustomToken not patched");
+        g_niscr = 0;
+    }
+#ifdef NWNJP_TEST
+    it_selftest();
+#endif
 
     install_fileio();
     init_redirect();
