@@ -47,6 +47,8 @@ def wrap(s, width=WIDTH):
 def centre(lines, width=34):
     return '\r'.join(' ' * max(0, (width - len(l)) // 2) + l for l in lines)
 
+MENU = (113, 122)     # Hero select .. Exit menu
+
 def main():
     g8 = dhm.load_bdf(dhm.BDF8, 8)
     g8[0x30a0] = bytes([0, 0, 0, 0x3c, 0, 0x3c, 0, 0])   # ゠ (ケ゠シュ): short bars; misaki ＝ / ASCII = look like ニ
@@ -90,9 +92,27 @@ def main():
     for a in (0xff1b, 0x10050, 0x100d9):                     # the three char-draw routines
         assert exe[hdr + a:hdr + a + 5] == bytes.fromhex('2ae4be5072'), hex(a)
         xp += struct.pack('<II', hdr + a, 5) + bytes([0xfe, 0x38, CB_BASE, 0, 0x90])
+    # in-game MAIN MENU: records {x, y, text, 0} are read one after another, so a shorter text padded with zeros
+    # breaks the rest of the menu. Repack the records back to back (same x, y); the menu code reads a fixed
+    # count of records (mov cx, 0Ch), so the spare bytes at the end stay zero.
+    m0, m1 = items[MENU[0]], items[MENU[1]]
+    a, end = m0['off'] - 4, m1['off'] + m1['room'] + 1
+    by_off = {x['off']: x['id'] for x in items.values()}
+    extra = f.get('menu_extra', {}) if os.path.exists(fx) else {}
+    recs = []; q = a
+    while q < end:
+        z = exe.index(b'\0', q + 4)
+        en = exe[q + 4:z].decode('latin1'); i = by_off.get(q + 4)
+        t = exe_ja.get(i) if i is not None else extra.get(en)
+        recs.append(exe[q:q + 4] + (enc(t) if t else en.encode('latin1')) + b'\0'); q = z + 1
+    assert q == end
+    blk = b''.join(recs)
+    assert len(blk) <= end - a, 'menu too long'
+    blk += bytes(end - a - len(blk))
+    xp += struct.pack('<II', a, end - a) + blk
     for i, s in sorted(exe_ja.items()):
         x = items.get(i)
-        if not x: continue
+        if not x or MENU[0] <= i <= MENU[1]: continue
         b = enc(s.replace('\\r', '\r'), i in sb_ids)
         if len(b) > x['room']:
             print('too long [%d] %s' % (i, s)); continue
