@@ -23,9 +23,12 @@ for i,v in tr.items():
     else: m=f=v
     M[i][4]=m.encode('utf-8'); F[i][4]=f.encode('utf-8'); n+=1
 cred=ja[102450][4].decode('utf-8')+'\n\nv2.7対応・未訳部分（ブラック・ピットII、EE追加会話など）の補完翻訳\nClaude（Anthropic）'
+# strrefs the engine uses as save-folder names (000000001-Quick-Save ...); keep them English
+SAVE_NAMES=list(range(103049,103059))+[103145,103146,103147]
 note='この日本語化はゲームバージョン2.7（v2.7.3.0で動作確認）に対応しています。\n\n導入：langフォルダとoverrideフォルダをゲームのインストールフォルダにコピーし、オプション > 言語 から日本語を選択してゲームを再起動してください。'
 for T in (M,F):
     T[103592][4]=cred.encode('utf-8'); T[103598][4]=note.encode('utf-8')
+    for i in SAVE_NAMES: T[i][4]=en[i][4]   # save-folder names: Japanese ones make quick/auto saves fail (dnd-ja #2)
     for e in T:
         e[0]=(e[0]|1) if e[4] else e[0]
         if b'<' in e[4]: e[0]|=4   # token-substitution flag
