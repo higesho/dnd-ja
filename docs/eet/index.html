@@ -23,7 +23,7 @@
 <p class="tag">「EET（Enhanced Edition Trilogy）」は、バルダーズ・ゲート EE と拡張 Siege of Dragonspear の内容を BG2EE に取り込み、BG1 からスロウン・オブ・バールまでを同じ主人公で一本のゲームとして遊べるようにする MOD です。
 
 この配布物は、EET v15.0 本体に日本語の言語ファイルを加えたものです。章の日誌、キャンペーン選択画面の説明、ワールドマップの地名などが日本語になり、BGEE 側の日本語（公式訳＋このプロジェクトの修正・SoD 訳）をそのまま取り込めます。</p>
-<p><a class="dl" href="https://github.com/higesho/dnd-ja/releases/tag/eet-v1.0">ダウンロード（GitHub）</a></p>
+<p><a class="dl" href="https://github.com/higesho/dnd-ja/releases/tag/eet-v1.1">ダウンロード（GitHub）</a></p>
 </section>
 
 <div class="text">
@@ -42,7 +42,7 @@
 <ol>
 <li>BGEE（SoD 込み）に <a href="../sod/">SoD 日本語化パッチ</a>と <a href="../bgee/">BGEE 修正パッチ</a>を入れる。</li>
 <li>BG2EE に <a href="../bg2ee/">BG2EE 日本語化パッチ</a>を入れる。</li>
-<li>BG2EE のフォルダに <code>EET_v15.0_JP_v1.0.zip</code> の中身を置き、<code>setup-EET.exe</code> を実行して、言語は <code>Japanese</code> を選ぶ。BGEE のフォルダを聞かれたら、日本語化した BGEE を指定する。</li>
+<li>BG2EE のフォルダに <code>EET_v15.0_JP_v1.1.zip</code> の中身を置き、<code>setup-EET.exe</code> を実行して、言語は <code>Japanese</code> を選ぶ。BGEE のフォルダを聞かれたら、日本語化した BGEE を指定する。</li>
 <li>ほかの MOD（<a href="../dsotsc/">DSotSC</a>・<a href="../ntotsc/">NTotSC</a> など）を入れ、最後に <code>setup-EET_end.exe</code> を実行する。</li>
 </ol>
 <h2>元の EET から変えたところ</h2>
@@ -50,7 +50,13 @@
 <li><code>EET/lang/ja_JP/</code> に日本語の言語ファイルを追加しました（章の日誌、キャンペーン選択の説明、セーブ名、ワールドマップの地名など）。インストール中に表示されるメッセージは、文字化けを避けるため英語のままです。</li>
 <li><code>EET/EET.tp2</code> の言語の選択肢に Japanese を追加しました（ほかの言語の番号は変えていません）。</li>
 <li><code>EET/tbl/compatibility.tbl</code> に、BGEE 側に入れる日本語化の MOD（bgee_jpfix、sod_ja）を登録しました。元の EET のままだと「not recognized by EET」と出て止まります。</li>
+<li><code>EET/lib/macros.tph</code> と <code>EET_end/EET_end.tp2</code> の、ドキュメントフォルダの場所を読み取る部分を直しました（v1.1）。元の EET のままだと、ドキュメントフォルダのパスに日本語や空白が入っているとき、設定が文字化けした名前の別のフォルダに書き込まれます。</li>
 <li>それ以外の EET 本体には手を加えていません。</li>
+</ul>
+<h2>リリースノート</h2>
+<ul>
+<li><b>v1.1（2026年12月4日）</b>：ドキュメントフォルダのパスに日本語や空白が入っているとき（OneDrive の「ドキュメント」など）、EET 本体とエンドパッチ（EET_end）が文字化けした名前の別のフォルダに設定を書き込んでいた不具合を直しました。このため、ゲームを起動するたびに「エンドパッチがまだ当たっていない」と表示されていました。</li>
+<li><b>v1.0（2026年11月18日）</b>：最初の公開。</li>
 </ul>
 <h2>遊ぶときの注意</h2>
 <ul>
