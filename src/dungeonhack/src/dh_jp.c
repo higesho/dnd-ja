@@ -330,15 +330,26 @@ static uint8_t g_txt[MAXU + 8], g_out[MAXU * 2 + 8];
 static unit g_u[MAXU];
 static uint8_t g_brk[MAXU];
 
+/* The journal pages: the message area has only 2 lines with the Japanese font (3 in the original), and the page
+ * is followed at once by "The parchment crumbles into dust!", which pushed the first line of the journal out.
+ * tools/make_patch.py marks the journal texts with 0x01 and the crumble message with 0x02 (both removed here).
+ * After a journal of 2 lines the message goes to the rest of the 2nd line, or is left out if it does not fit. */
+#define MARK_JOURNAL 1
+#define MARK_CRUMBLE 2
+static int g_jpane = -1, g_jlines;
+
 static void prepass(uint32_t cs, uint32_t win)
 {
+    int mark = 0, after = 0;
     uint32_t buf = farptr(win + 0x10), font = farptr(win + 6);
     uint16_t boff = rw(win + 0x10), pane = rw(win);
     int n = 0, nu = 0, i, k, jp = 0, xl, xr, x, line_first, last_brk, last_good, o;
     uint8_t c;
     for (n = 0; n < MAXU && (c = rb(buf + n)); n++) { g_txt[n] = c; if (c >= 0x80) jp = 1; }
     g_txt[n] = 0;
+    if (n && g_jpane == pane) { after = g_jlines; g_jpane = -1; }
     if (!jp || n >= MAXU) return;
+    if (g_txt[0] == MARK_JOURNAL || g_txt[0] == MARK_CRUMBLE) { mark = g_txt[0]; memmove(g_txt, g_txt + 1, n--); }
     for (i = 0; i < n; ) {
         unit *u = &g_u[nu];
         c = g_txt[i];
@@ -355,6 +366,12 @@ static void prepass(uint32_t cs, uint32_t win)
     }
     xl = rws(cs + 0x40a + pane * 2); xr = rws(cs + 0x80a + pane * 2) + 1;
     x = rws(win + 2);
+    if (mark == MARK_CRUMBLE && after >= 2 && nu > 1 && g_u[0].kind == 3) {
+        int w = char_w(font, ' ');
+        for (k = 1; k < nu; k++) w += g_u[k].w;
+        if (x + w <= xr) { g_txt[0] = ' '; g_u[0].kind = 2; g_u[0].w = (int16_t)char_w(font, ' '); }
+        else nu = 0;
+    }
     memset(g_brk, 0, nu);
     line_first = 0; last_brk = -1; last_good = -1;
     for (k = 0; k < nu; k++) {
@@ -402,6 +419,10 @@ static void prepass(uint32_t cs, uint32_t win)
         memcpy(g_out + o, g_txt + u->pos, u->len); o += u->len;
     }
     g_out[o] = 0;
+    if (mark == MARK_JOURNAL) {          /* lines of this journal page (the text starts with '\n') */
+        for (g_jlines = 1, i = 1; i < o; i++) if (g_out[i] == '\n') g_jlines++;
+        g_jpane = pane;
+    }
     if (o >= 2390) return;   /* buffer is 2400 bytes (+ "wi" guard) */
     for (i = 0; i <= o; i++) wb(buf + i, g_out[i]);
     ww(win + 0x14, (uint16_t)(boff + o));

@@ -89,6 +89,9 @@ def main():
             else:
                 v = code[c]; b += bytes([v >> 8, v & 0xff])
         return bytes(b)
+    def mark(i):          # dh_jp.c: 0x01 journal page, 0x02 "The parchment crumbles into dust!" (keeps the journal readable)
+        nm = en[i]['name']
+        return b'\x01' if nm.startswith('jou-') else b'\x02' if nm == 'paper crumbles' else b''
     sections = []
     def sect(t, name, payload):
         sections.append(struct.pack('<II', ord(t), len(payload) + 16) + name.encode().ljust(16, b'\0') + payload)
@@ -139,7 +142,8 @@ def main():
         for i, s in sorted(ja.items()):
             if not (base <= i < base + 10000) or i not in en:
                 continue
-            recs.append(struct.pack('<II', i - base, len(enc(s)) + 3) + b'S:' + enc(s) + b'\0')
+            t = mark(i) + enc(s)
+            recs.append(struct.pack('<II', i - base, len(t) + 3) + b'S:' + t + b'\0')
         if not recs:
             continue
         grow = [(6, 8)] if fn == 'HACK.RES' else []      # 6x8 font: 6 -> 7 rows (Japanese glyphs are 7 rows high)
